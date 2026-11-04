@@ -3,7 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
     /// Thin wrapper around the Windows Credential Manager (advapi32.dll).
@@ -13,7 +13,7 @@ namespace OllamaCodeCompletions
     /// </summary>
     internal static class CredentialStorage
     {
-        private const string TargetName = "OllamaCopilot:Auth";
+        private const string TargetName = "UnacquirableCompletions:Auth";
         private const int ERROR_NOT_FOUND = 1168;
 
         // ---- Public API ----
@@ -30,9 +30,51 @@ namespace OllamaCodeCompletions
             return pass;
         }
 
-        public static (string Username, string Password) Read()
+        public static (string Username, string Password) Read() => ReadTarget(TargetName);
+
+        public static void Save(string username, string password)
+            => SaveTarget(TargetName, username, password, "Unacquirable Completions HTTP Basic auth");
+
+        public static void Delete()
         {
-            if (!CredRead(TargetName, CRED_TYPE.GENERIC, 0, out IntPtr credPtr))
+            CredDelete(TargetName, CRED_TYPE.GENERIC, 0);
+        }
+
+        public static string GetApiKey(string baseUrl)
+        {
+            string target = ApiKeyTarget(baseUrl);
+            if (target == null) return null;
+            var (_, key) = ReadTarget(target);
+            return key;
+        }
+
+        public static void SaveApiKey(string baseUrl, string apiKey)
+        {
+            string target = ApiKeyTarget(baseUrl);
+            if (target == null) return;
+            if (string.IsNullOrEmpty(apiKey))
+            {
+                CredDelete(target, CRED_TYPE.GENERIC, 0);
+                return;
+            }
+            SaveTarget(target, "api-key", apiKey, "Unacquirable Completions API key");
+        }
+
+        //keyed by host so switching presets never sends one vendor's key to another
+        internal static string ApiKeyTarget(string baseUrl)
+        {
+            if (string.IsNullOrWhiteSpace(baseUrl)) return null;
+            string host = Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out Uri uri)
+                ? uri.Authority
+                : baseUrl.Trim();
+            return ApiKeyTargetPrefix + host.ToLowerInvariant();
+        }
+
+        private const string ApiKeyTargetPrefix = "UnacquirableCompletions:ApiKey:";
+
+        private static (string Username, string Password) ReadTarget(string targetName)
+        {
+            if (!CredRead(targetName, CRED_TYPE.GENERIC, 0, out IntPtr credPtr))
             {
                 int err = Marshal.GetLastWin32Error();
                 if (err == ERROR_NOT_FOUND)
@@ -59,7 +101,7 @@ namespace OllamaCodeCompletions
             }
         }
 
-        public static void Save(string username, string password)
+        private static void SaveTarget(string targetName, string username, string password, string comment)
         {
             byte[] passBytes = Encoding.Unicode.GetBytes(password ?? string.Empty);
             IntPtr blobPtr = passBytes.Length > 0 ? Marshal.AllocHGlobal(passBytes.Length) : IntPtr.Zero;
@@ -71,14 +113,14 @@ namespace OllamaCodeCompletions
                 var cred = new CREDENTIAL
                 {
                     Type = CRED_TYPE.GENERIC,
-                    TargetName = TargetName,
+                    TargetName = targetName,
                     UserName = username ?? string.Empty,
                     CredentialBlob = blobPtr,
                     CredentialBlobSize = (uint)passBytes.Length,
                     Persist = CRED_PERSIST.LOCAL_MACHINE, // per-user, persists across reboots, no admin required
                     AttributeCount = 0,
                     Attributes = IntPtr.Zero,
-                    Comment = "Ollama Code Completions HTTP Basic auth",
+                    Comment = comment,
                     TargetAlias = null,
                 };
 
@@ -89,11 +131,6 @@ namespace OllamaCodeCompletions
             {
                 if (blobPtr != IntPtr.Zero) Marshal.FreeHGlobal(blobPtr);
             }
-        }
-
-        public static void Delete()
-        {
-            CredDelete(TargetName, CRED_TYPE.GENERIC, 0);
         }
 
         // ---- P/Invoke ----

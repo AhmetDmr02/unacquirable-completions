@@ -3,11 +3,11 @@ using System.IO;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
     /// Diagnostic logger with two independently-toggleable sinks: a rolling file in
-    /// %TEMP% and a dedicated "Ollama Code Completions" Output-window pane.
+    /// %TEMP% and a dedicated "Unacquirable Completions" Output-window pane.
     ///
     /// All write paths swallow their own failures — the logger must NEVER throw out.
     /// (Letting it throw would either crash the IDE or, worse, create exception loops
@@ -28,7 +28,7 @@ namespace OllamaCodeCompletions
     ///   Error        — caught exceptions from anywhere else
     ///
     /// What is INTENTIONALLY not logged: prefix/suffix/completion text contents,
-    /// authentication credentials, full Ollama responses. Lengths and timings only.
+    /// authentication credentials, full model responses. Lengths and timings only.
     /// </summary>
     internal static class Logger
     {
@@ -36,9 +36,9 @@ namespace OllamaCodeCompletions
         // ordering by GUID, and renaming would create a duplicate pane on existing
         // installs while orphaning the old one.
         private static readonly Guid PaneGuid =
-            new Guid("b8d4f2a1-7c3e-4f8b-9d1c-3e5a7c9b2d4f");
+            new Guid("de7e1b03-e6a1-4f24-8dfd-659ef8be6f4b");
 
-        private const string PaneTitle = "Ollama Code Completions";
+        private const string PaneTitle = "Unacquirable Completions";
         private const long MaxFileBytes = 5L * 1024 * 1024;
 
         private static readonly object s_fileLock = new object();
@@ -49,7 +49,7 @@ namespace OllamaCodeCompletions
         public static bool OutputPaneEnabled { get; set; }
 
         public static string LogFilePath { get; } =
-            Path.Combine(Path.GetTempPath(), "OllamaCodeCompletions.log");
+            Path.Combine(Path.GetTempPath(), "UnacquirableCompletions.log");
 
         public static void Log(string category, string message)
         {

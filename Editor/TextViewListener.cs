@@ -2,7 +2,7 @@ using System.ComponentModel.Composition;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Utilities;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
     /// MEF entry point for WPF text views. Two responsibilities:
@@ -18,7 +18,7 @@ namespace OllamaCodeCompletions
     [TextViewRole(PredefinedTextViewRoles.Interactive)]
     internal sealed class TextViewListener : IWpfTextViewCreationListener
     {
-        public const string GhostTextLayerName = "OllamaCopilot.GhostText";
+        public const string GhostTextLayerName = "UnacquirableCompletions.GhostText";
 
         // Layer order: drawn after the caret so ghost text doesn't get clipped behind it.
         [Export(typeof(AdornmentLayerDefinition))]

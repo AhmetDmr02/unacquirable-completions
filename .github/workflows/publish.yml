@@ -16,7 +16,7 @@ jobs:
     env:
       Configuration: Release
       DeployExtension: false
-      Solution: OllamaCodeCompletions.sln
+      Solution: UnacquirableCompletions.sln
       VsixOutputDir: bin\Release\net472
       PublishManifest: vs-publish.json
 

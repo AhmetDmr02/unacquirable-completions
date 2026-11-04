@@ -1,15 +1,20 @@
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     internal enum MultilineDecision { Single, Multi }
-    internal enum DecisionSource { ForcedSingle, ForcedMulti, AutoSingle, AutoMulti }
+    internal enum DecisionSource { ForcedSingle, ForcedMulti, AutoSingle, AutoMulti, MidLine }
 
     internal static class MultilineDecider
     {
         public static (MultilineDecision Decision, DecisionSource Source) Decide(
             MultilineMode mode,
             string lineBeforeCursor,
-            string contentTypeName)
+            string contentTypeName,
+            string lineAfterCursor = null)
         {
+            //wins over Always: CompletionPostProcessor keeps only the first line mid-line anyway
+            if (!string.IsNullOrWhiteSpace(lineAfterCursor))
+                return (MultilineDecision.Single, DecisionSource.MidLine);
+
             if (mode == MultilineMode.Always)
                 return (MultilineDecision.Multi, DecisionSource.ForcedMulti);
             if (mode == MultilineMode.Never)

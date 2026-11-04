@@ -12,7 +12,7 @@
 using System;
 using System.IO;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     internal static class FileHeaderBuilderTests
     {

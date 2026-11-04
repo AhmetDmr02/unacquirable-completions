@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable"
+              xmlns:xs="http://www.w3.org/2001/XMLSchema">
+
+  <Extern href="stdidcmd.h"/>
+  <Extern href="vsshlids.h"/>
+
+  <Commands package="guidPackage">
+    <Groups>
+      <Group guid="guidCommandSet" id="ToolsGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS"/>
+      </Group>
+    </Groups>
+
+    <Buttons>
+      <Button guid="guidCommandSet" id="cmdToggleMultiline" priority="0x0100" type="Button">
+        <Parent guid="guidCommandSet" id="ToolsGroup"/>
+        <Strings>
+          <ButtonText>Toggle Multi-line Completions</ButtonText>
+          <CanonicalName>.UnacquirableCompletions.ToggleMultiline</CanonicalName>
+          <LocCanonicalName>.UnacquirableCompletions.ToggleMultiline</LocCanonicalName>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <KeyBindings>
+    <KeyBinding guid="guidCommandSet" id="cmdToggleMultiline" editor="guidVSStd97" key1="M" mod1="Alt"/>
+  </KeyBindings>
+
+  <Symbols>
+    <GuidSymbol name="guidPackage" value="{72de11bc-948c-4d3f-94ec-16c022cdcfec}"/>
+    <GuidSymbol name="guidCommandSet" value="{3c5f8a2e-6b1d-4e7a-9f20-8d4b1c7e5a93}">
+      <IDSymbol name="ToolsGroup" value="0x1020"/>
+      <IDSymbol name="cmdToggleMultiline" value="0x0100"/>
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

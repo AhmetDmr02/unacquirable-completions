@@ -10,7 +10,7 @@
 #if TEST
 using System;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     internal static class MultilineDeciderTests
     {
@@ -106,6 +106,23 @@ namespace OllamaCodeCompletions
                 MultilineMode.Auto, "if condition then", "lua",
                 MultilineDecision.Multi, DecisionSource.AutoMulti);
 
+            // Mid-line: code after the cursor forces single-line, even over Always
+            CheckDecide("empty before + code after → MidLine",
+                MultilineMode.Auto, "", "csharp",
+                MultilineDecision.Single, DecisionSource.MidLine, "return result;");
+
+            CheckDecide("block opener + code after → MidLine",
+                MultilineMode.Auto, "if (x) {", "csharp",
+                MultilineDecision.Single, DecisionSource.MidLine, " }");
+
+            CheckDecide("Always + code after → MidLine",
+                MultilineMode.Always, "var x = ", "csharp",
+                MultilineDecision.Single, DecisionSource.MidLine, "foo;");
+
+            CheckDecide("whitespace-only after cursor → not mid-line (AutoMulti)",
+                MultilineMode.Auto, "    ", "csharp",
+                MultilineDecision.Multi, DecisionSource.AutoMulti, "   ");
+
             // ── CapLines ──────────────────────────────────────────────────────────
 
             CheckCap("unchanged when at limit", "a\nb\nc", 3, "a\nb\nc");
@@ -123,9 +140,10 @@ namespace OllamaCodeCompletions
 
         static void CheckDecide(string name,
             MultilineMode mode, string lineBeforeCursor, string contentType,
-            MultilineDecision expectedDecision, DecisionSource expectedSource)
+            MultilineDecision expectedDecision, DecisionSource expectedSource,
+            string lineAfterCursor = null)
         {
-            var (decision, src) = MultilineDecider.Decide(mode, lineBeforeCursor, contentType);
+            var (decision, src) = MultilineDecider.Decide(mode, lineBeforeCursor, contentType, lineAfterCursor);
             bool ok = decision == expectedDecision && src == expectedSource;
             if (ok)
             {

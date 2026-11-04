@@ -4,11 +4,11 @@ using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.OLE.Interop;
 using Microsoft.VisualStudio.Text.Editor;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
     /// Sits in the editor's IOleCommandTarget chain and steals Tab / Escape
-    /// when (and only when) an Ollama suggestion is currently visible.
+    /// when (and only when) a suggestion is currently visible.
     ///
     /// Tab → accept the suggestion (insert into buffer, move caret).
     /// Esc → dismiss the suggestion.

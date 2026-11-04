@@ -11,7 +11,7 @@
 #if TEST
 using System;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     internal static class CompletionPostProcessorTests
     {

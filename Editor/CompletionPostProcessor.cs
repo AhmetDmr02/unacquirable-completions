@@ -1,6 +1,6 @@
 using System;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     public static class CompletionPostProcessor
     {

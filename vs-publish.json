@@ -2,14 +2,14 @@
 	"$schema": "https://json.schemastore.org/vsix-publish",
 	"categories": ["coding"],
 	"identity": {
-		"internalName": "OllamaCodeCompletions"
+		"internalName": "UnacquirableCompletions"
 	},
 	"overview": "README.md",
 	"priceCategory": "free",
-	"publisher": "profanterdev",
+	"publisher": "AhmetDmr02",
 	"private": false,
 	"qna": true,
-	"repo": "https://github.com/profanter-dev/ollama-code-completions",
+	"repo": "https://github.com/AhmetDmr02/unacquirable-completions",
 	"assetFiles": [
 		{
 			"pathOnDisk": "icon.png",

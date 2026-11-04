@@ -8,10 +8,10 @@ using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 #endif
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
-    /// Builds the single-line file-path comment that is prepended to the Ollama prompt prefix.
+    /// Builds the single-line file-path comment that is prepended to the prompt prefix.
     /// The VS-specific entry point lives inside a #if !TEST guard so the pure helper functions
     /// can be compiled and tested without any VS assembly references.
     /// </summary>

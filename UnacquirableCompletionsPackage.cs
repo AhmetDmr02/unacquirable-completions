@@ -5,7 +5,7 @@ using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Task = System.Threading.Tasks.Task;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
     /// Top-level VS package. Its main jobs are:
@@ -14,16 +14,17 @@ namespace OllamaCodeCompletions
     ///    (the suggestion session, command filter) by the time the user starts typing.
     /// </summary>
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-    [InstalledProductRegistration("Ollama Code Completions", "Inline ghost-text autocomplete via Ollama.", "1.2.1")]
+    [InstalledProductRegistration("Unacquirable Completions", "Inline ghost-text autocomplete from your own model or API.", "2.2.0")]
     [Guid(PackageGuidString)]
-    [ProvideOptionPage(typeof(OptionsPage), "Ollama Code Completions", "General", 0, 0, true)]
+    [ProvideOptionPage(typeof(OptionsPage), "Unacquirable Completions", "General", 0, 0, true)]
+    [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideAutoLoad(VSConstants.UICONTEXT.NoSolution_string, PackageAutoLoadFlags.BackgroundLoad)]
     [ProvideAutoLoad(VSConstants.UICONTEXT.SolutionExists_string, PackageAutoLoadFlags.BackgroundLoad)]
-    public sealed class OllamaCodeCompletionsPackage : AsyncPackage
+    public sealed class UnacquirableCompletionsPackage : AsyncPackage
     {
-        public const string PackageGuidString = "f3d1e8a4-2c5e-4c1a-9ff7-3b9e4c8a7d51";
+        public const string PackageGuidString = "72de11bc-948c-4d3f-94ec-16c022cdcfec";
 
-        public static OllamaCodeCompletionsPackage Instance { get; private set; }
+        public static UnacquirableCompletionsPackage Instance { get; private set; }
 
         protected override async Task InitializeAsync(CancellationToken cancellationToken, IProgress<ServiceProgressData> progress)
         {
@@ -35,6 +36,8 @@ namespace OllamaCodeCompletions
             // Logger.FileEnabled / OutputPaneEnabled flags are populated before any
             // [Attach] events fire on the very first opened text view.
             _ = GetDialogPage(typeof(OptionsPage));
+
+            await ToggleMultilineCommand.InitializeAsync(this);
         }
 
         /// <summary>

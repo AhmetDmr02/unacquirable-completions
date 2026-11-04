@@ -3,7 +3,7 @@ using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Formatting;
 using Microsoft.VisualStudio.Utilities;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     [Export(typeof(ILineTransformSourceProvider))]
     [ContentType("code")]

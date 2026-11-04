@@ -1,14 +1,14 @@
-# Ollama Code Completions for Visual Studio
+# Unacquirable Completions for Visual Studio
 
-[![VS Marketplace Version](https://vsmarketplacebadges.dev/version-short/profanterdev.OllamaCodeCompletions.png?label=VS%20Marketplace&color=blue)](https://marketplace.visualstudio.com/items?itemName=profanterdev.OllamaCodeCompletions) [![Installs](https://vsmarketplacebadges.dev/installs-short/profanterdev.OllamaCodeCompletions.png?label=installs&color=brightgreen)](https://marketplace.visualstudio.com/items?itemName=profanterdev.OllamaCodeCompletions) [![Rating](https://vsmarketplacebadges.dev/rating-short/profanterdev.OllamaCodeCompletions.png?label=rating)](https://marketplace.visualstudio.com/items?itemName=profanterdev.OllamaCodeCompletions) [![Build](https://img.shields.io/github/actions/workflow/status/profanter-dev/ollama-code-completions/build.yml?label=build)](https://github.com/profanter-dev/ollama-code-completions/actions) [![License](https://img.shields.io/badge/license-MIT-lightgrey)](https://github.com/profanter-dev/ollama-code-completions/blob/main/LICENSE)
+[![Build](https://img.shields.io/github/actions/workflow/status/AhmetDmr02/unacquirable-completions/build.yml?label=build)](https://github.com/AhmetDmr02/unacquirable-completions/actions) [![License](https://img.shields.io/badge/license-MIT-lightgrey)](https://github.com/AhmetDmr02/unacquirable-completions/blob/main/LICENSE)
 
-**Also available for** [Visual Studio Code](https://marketplace.visualstudio.com/items?itemName=profanterdev.ollama-code-completions)
+Free inline AI completions for **Visual Studio 2022 and Visual Studio 2026**. Your API, your model, nobody can pull the plug.
+
+Fork of [ollama-code-completions](https://github.com/profanter-dev/ollama-code-completions) by Markus Profanter, extended to work with any OpenAI-compatible API as well as Ollama.
 
 ---
 
-Inline ghost-text autocomplete for **Visual Studio 2022 and Visual Studio 2026**, powered by your own self-hosted [Ollama](https://ollama.com/) instance.
-
-It debounces your typing, sends the code before _and_ after the cursor to Ollama using **fill-in-the-middle (FIM)** prompting, and renders the result as inline ghost text. **Tab** to accept, **Esc** to dismiss. Credentials for your Ollama server (HTTP Basic auth) are stored in the **Windows Credential Manager**, never in plaintext settings.
+It debounces your typing, sends the code before _and_ after the cursor to your configured provider, and renders the result as inline ghost text. **Tab** to accept, **Esc** to dismiss. Works with Ollama, FIM endpoints such as Mistral Codestral and DeepSeek, local servers (LM Studio, llama.cpp, vLLM), and chat APIs such as OpenAI, Grok, Gemini and OpenRouter. API keys and passwords are stored in the **Windows Credential Manager**, never in plaintext settings.
 
 ```
 def quicksort(arr):
@@ -25,17 +25,19 @@ def quicksort(arr):
 
 ## Features
 
-- **FIM autocomplete** — uses Ollama's native `suffix` parameter, so any FIM-capable code model works out of the box (qwen2.5-coder, codellama, codegemma, deepseek-coder, starcoder2, …).
-- **Debounced** — ~300 ms by default; in-flight requests are cancelled the moment you keep typing.
+- **Any provider** — Ollama, OpenAI-compatible FIM endpoints, or OpenAI-compatible chat APIs, with presets for common services (see [Providers](#providers)).
+- **FIM autocomplete** — sends prefix and suffix natively where the API supports it, or wraps them in the model's FIM tokens, so FIM-capable code models (qwen2.5-coder, codellama, codegemma, deepseek-coder, starcoder2, Codestral, …) work out of the box.
+- **Debounced** — 1000 ms by default; in-flight requests are cancelled the moment you keep typing.
 - **Instant cache replay** — backspacing over a recent suggestion or typing the first character of one re-shows it immediately from an in-memory LRU cache, with no network call and no debounce delay.
 - **File-path prompt header** — the file's solution-relative path is prepended as a comment (`// File: src/Services/UserService.cs`) so the model knows the language and can pick up project conventions from directory names.
 - **Output post-processing** — raw FIM output is cleaned before display: leading newlines on fresh lines are stripped, mid-line completions are truncated to one line, suffix overlap with existing buffer text is removed, unbalanced brackets are truncated, echoed prefix text is stripped, and a configurable line cap is applied.
-- **Smart multi-line control** — a built-in classifier decides whether to request a single-line or multi-line completion based on the context (comment, block opener, blank line, etc.). Overridable via the _Multi-line completions_ setting.
+- **Smart multi-line control** — a built-in classifier decides whether to request a single-line or multi-line completion based on the context (comment, block opener, blank line, etc.). Overridable via the _Multi-line completions_ setting, or toggled on the fly with **Alt+M** (Tools → Toggle Multi-line Completions; rebind under Tools → Options → Environment → Keyboard, command `UnacquirableCompletions.ToggleMultiline`).
+- **Related C# types** — for C# files, the members of classes, structs, interfaces and enums used near the cursor but declared elsewhere are added to the prompt (signatures only), so the model sees which fields and methods really exist.
 - **Inline ghost text** — multi-line suggestions render in a faded color directly in the editor, aligned with your code's font.
 - **Tab to accept, Esc to dismiss** — only intercepted when a suggestion is actually showing.
 - **HTTP Basic auth** — for self-hosted instances behind a reverse proxy (nginx, Caddy, Traefik, Cloudflare Access).
-- **Secure credential storage** — username/password stored in the Windows Credential Manager under target `OllamaCopilot:Auth`.
-- **Status bar feedback** — shows `Ollama Code Completions: thinking…` while a request is in flight.
+- **Secure credential storage** — API keys (per server host) and Basic auth credentials stored in the Windows Credential Manager.
+- **Status bar feedback** — shows `Unacquirable Completions: thinking…` while a request is in flight.
 - **Crash-safe** — connection failures, timeouts, and bad config never throw out of the extension.
 
 ---
@@ -45,7 +47,7 @@ def quicksort(arr):
 ### From the prebuilt VSIX
 
 1. Build the project (see below) or download a release.
-2. Double-click `OllamaCodeCompletions.vsix`.
+2. Double-click `UnacquirableCompletions.vsix`.
 3. Pick the VS instances you want to install into (VS 2022 and/or VS 2026).
 4. Restart Visual Studio.
 
@@ -60,12 +62,12 @@ Then:
 
 ```
 git clone <this-repo>
-cd OllamaCopilot
-dotnet restore OllamaCodeCompletions.sln
-msbuild OllamaCodeCompletions.sln /p:Configuration=Release
+cd unacquirable-completions
+dotnet restore UnacquirableCompletions.sln
+msbuild UnacquirableCompletions.sln /p:Configuration=Release
 ```
 
-The VSIX will land at `bin/Release/OllamaCodeCompletions.vsix`.
+The VSIX will land at `bin/Release/UnacquirableCompletions.vsix`.
 
 > **Note on VS 2026:** A single `[17.0,)` install target covers both VS 2022 and VS 2026. VS 2026 introduced an API-version-based compatibility model, so VS 2022 VSIXes load unchanged when they target supported APIs — which this extension does.
 
@@ -73,23 +75,57 @@ The VSIX will land at `bin/Release/OllamaCodeCompletions.vsix`.
 
 ## Configuration
 
-Open **Tools → Options → Ollama Code Completions → General**.
+Open **Tools → Options → Unacquirable Completions → General**.
 
-| Category       | Setting                       | Default                  | Notes                                                               |
+| Section        | Setting                       | Default                  | Notes                                                               |
 | -------------- | ----------------------------- | ------------------------ | ------------------------------------------------------------------- |
-| Connection     | Server URL                    | `http://localhost:11434` | Base URL only — no trailing `/api/generate`.                        |
-| Connection     | Model                         | `qwen2.5-coder:1.5b`     | Any FIM-capable Ollama model tag.                                   |
-| Authentication | Use HTTP Basic authentication | `false`                  | When on, sends `Authorization: Basic <base64>` on every request.    |
-| Authentication | Username                      | _(empty)_                | Stored in Windows Credential Manager.                               |
-| Authentication | Password                      | _(empty)_                | Stored in Windows Credential Manager. Shown as `********` once set. |
+| Provider       | Preset                        | `Ollama`                 | Fills in provider type, URLs and authentication for a known service. `Custom` leaves them alone. |
+| Provider       | Provider type                 | `Ollama`                 | `Ollama`, `OpenAiFim` or `OpenAiChat` (see below).                  |
+| Provider       | Server URL                    | `http://localhost:11434` | Base URL, e.g. `https://api.openai.com/v1`.                         |
+| Provider       | Endpoint path                 | `/api/generate`          | Appended to the server URL for completion requests.                 |
+| Provider       | Model                         | `qwen2.5-coder:1.5b`     | **Refresh models** lists what the server offers. **Test** sends a real completion and shows the reply and latency. |
+| Authentication | Authentication                | `None`                   | `None`, `Bearer` (API key), `Basic` (username/password) or `Header` (API key in a custom header). |
+| Authentication | Header name                   | `x-api-key`              | Only for `Header` mode.                                             |
+| Authentication | API key                       | _(empty)_                | Stored in Windows Credential Manager **per server host**, so switching presets never sends one service's key to another. |
+| Authentication | Username / Password           | _(empty)_                | Basic auth. Stored in Windows Credential Manager.                   |
+| Generation     | Multi-line completions        | `Auto`                   | `Auto` chooses single-line for comments and string values, multi-line for block openers and blank lines, default single-line otherwise. `Always` never restricts. `Never` always single-line. In every mode, code after the cursor forces single-line. |
+| Generation     | Max completion lines          | `12`                     | Hard ceiling on lines per suggestion, applied after all other filters. Only meaningful when multi-line is allowed. |
+| Generation     | Max tokens (single-line)      | `64`                     | Hard ceiling for single-line suggestions.                           |
+| Generation     | Max tokens (multi-line)       | `256`                    | Hard ceiling for multi-line suggestions.                            |
+| Generation     | Send temperature / Temperature | on / `0.2`              | Untick for models that reject `temperature`.                        |
+| Generation     | Send top_p / top_p            | on / `0.95`              | Untick for models that reject `top_p`.                              |
+| Generation     | Request timeout (seconds)     | `30`                     | Per-request HTTP timeout.                                           |
+| Context        | Max prefix characters         | `4096`                   | Context before the cursor.                                          |
+| Context        | Max suffix characters         | `1024`                   | Context after the cursor.                                           |
+| Context        | Related C# types              | on, `3000`               | C# only: members of types used near the cursor that are declared elsewhere, closest first, up to this many characters. Built from Visual Studio's own C# compiler with a 400 ms limit. |
 | Behavior       | Enabled                       | `true`                   | Global kill-switch.                                                 |
-| Behavior       | Debounce delay (ms)           | `300`                    | Idle time after the last keystroke before a request fires.          |
-| Behavior       | Multi-line completions        | `Auto`                   | `Auto` chooses single-line for comments and string values, multi-line for block openers and blank lines, default single-line otherwise. `Always` never restricts. `Never` always single-line. |
-| Behavior       | Max completion lines          | `6`                      | Hard ceiling on lines per suggestion, applied after all other filters. Only meaningful when multi-line is allowed. |
-| Behavior       | Max prefix characters         | `4096`                   | Context before the cursor.                                          |
-| Behavior       | Max suffix characters         | `1024`                   | Context after the cursor.                                           |
-| Behavior       | Max tokens to predict         | `128`                    | Hard ceiling per suggestion (`num_predict`).                        |
-| Behavior       | Request timeout (seconds)     | `30`                     | Per-request HTTP timeout.                                           |
+| Behavior       | Debounce delay (ms)           | `1000`                   | Idle time after the last keystroke before a request fires.          |
+| Advanced       | FIM template                  | `None`                   | `OpenAiFim` only. `None` sends `prompt` + `suffix`; otherwise the prompt is wrapped in Qwen, DeepSeek, CodeLlama or StarCoder FIM tokens. |
+| Advanced       | Extra request JSON            | _(empty)_                | JSON object merged into every request body. A `null` value removes a field. |
+
+### Providers
+
+| Provider type | Request                                   | Use for |
+| ------------- | ----------------------------------------- | ------- |
+| `Ollama`      | `POST /api/generate` with `prompt` + `suffix` | Ollama, local or self-hosted. |
+| `OpenAiFim`   | `POST <endpoint>` with `prompt` + `suffix`, or a templated `prompt` | Mistral Codestral (`/fim/completions`), DeepSeek (`/beta/completions`), LM Studio, llama.cpp, vLLM. |
+| `OpenAiChat`  | `POST /chat/completions` with a "fill in at `<CURSOR>`" prompt | OpenAI, xAI Grok, Google Gemini (OpenAI-compatible endpoint), OpenRouter, anything else that speaks the OpenAI chat format. |
+
+FIM models are the better fit for inline completion. Chat models have no fill-in-the-middle endpoint, so they are slower, cost more per suggestion, and occasionally wrap replies in code fences (which are stripped).
+
+The **Extra request JSON** field covers provider-specific options without code changes, for example:
+
+```json
+{ "options": { "num_ctx": 8192, "top_k": 20 } }
+```
+
+for a larger Ollama context window, or
+
+```json
+{ "max_tokens": null, "max_completion_tokens": 256 }
+```
+
+for OpenAI models that only accept `max_completion_tokens`.
 
 ### Recommended models
 
@@ -134,7 +170,7 @@ server {
 Then in Tools → Options:
 
 - **Server URL**: `https://ollama.yourdomain.com`
-- **Use HTTP Basic authentication**: ✓
+- **Authentication**: `Basic`
 - **Username** / **Password**: your htpasswd creds
 
 ---
@@ -150,7 +186,7 @@ The extension is a no-op if:
 
 - **Enabled** is off in settings, or
 - the cursor is in an empty file with no surrounding context, or
-- Ollama is unreachable (you'll see `Ollama Code Completions: <error>` in the status bar; the IDE keeps working normally).
+- the provider is unreachable or rejects the request (you'll see `Unacquirable Completions: <error>` in the status bar; the IDE keeps working normally).
 
 ---
 
@@ -170,7 +206,8 @@ prepend "// File: <solution-relative-path>\n" header
    ↓
 cache hit (second check)? ──yes──→ render
    ↓ miss
-POST {url}/api/generate              ← Ollama, `suffix` for native FIM
+ProviderFactory → ICompletionProvider  ← Ollama, OpenAI-compatible FIM or chat
+POST {url}{endpoint path}
    ↓
 CompletionPostProcessor.Clean()      ← strip noise from raw FIM output
 store cleaned completion in LRU cache
@@ -185,11 +222,11 @@ Tab / Esc are handled by an `IOleCommandTarget` (`CommandFilter`) that's chained
 ### File map
 
 ```
-OllamaCopilot/
-├── OllamaCodeCompletions.csproj       SDK-style net472 VSIX project
-├── OllamaCodeCompletions.sln
+unacquirable-completions/
+├── UnacquirableCompletions.csproj       SDK-style net472 VSIX project
+├── UnacquirableCompletions.sln
 ├── source.extension.vsixmanifest      install targets + assets
-├── OllamaCodeCompletionsPackage.cs    AsyncPackage, registers OptionsPage
+├── UnacquirableCompletionsPackage.cs   AsyncPackage, registers OptionsPage
 │
 ├── Editor/
 │   ├── TextViewListener.cs            MEF: defines adornment layer, attaches sessions
@@ -199,10 +236,21 @@ OllamaCopilot/
 │   ├── GhostTextLineTransformSource.cs  Extra vertical space for multi-line ghost text
 │   ├── CompletionPostProcessor.cs     Cleans raw FIM output (8-stage pipeline, incl. line cap)
 │   ├── MultilineDecider.cs            Classifies context → single-line or multi-line decision
+│   ├── RelatedTypes.cs                Roslyn: outlines of C# types used near the cursor
+│   ├── ToggleMultilineCommand.cs      Alt+M command that toggles multi-line mode
 │   └── CompletionCache.cs             Per-view bounded LRU cache (prefix, suffix) → completion
 │
-├── Ollama/
-│   └── OllamaClient.cs                /api/generate + FIM + Basic auth
+├── Providers/
+│   ├── ProviderTypes.cs               ICompletionProvider, CompletionRequest, ProviderConfig
+│   ├── HttpProviderBase.cs            Shared HTTP, auth, timeouts, error messages, extra JSON
+│   ├── OllamaProvider.cs              /api/generate + suffix
+│   ├── OpenAiFimProvider.cs           OpenAI-style completions with prompt + suffix or FIM template
+│   ├── OpenAiChatProvider.cs          OpenAI-style chat completions
+│   ├── ProviderFactory.cs             Builds the provider from settings, rebuilt on Apply
+│   ├── ProviderPresets.cs             Known services (URLs, auth, default model)
+│   ├── FimText.cs                     FIM templates and sentinel stripping
+│   ├── ChatPrompt.cs                  Chat prompt and reply cleanup
+│   └── JsonMerge.cs                   Extra request JSON merge
 │
 ├── Settings/
 │   ├── OptionsPage.cs                 UIElementDialogPage (persisted properties)
@@ -218,7 +266,9 @@ OllamaCopilot/
 ├── Tests/
 │   ├── CompletionPostProcessor.Tests.cs
 │   ├── CompletionCache.Tests.cs
-│   └── FileHeaderBuilder.Tests.cs
+│   ├── FileHeaderBuilder.Tests.cs
+│   ├── MultilineDecider.Tests.cs
+│   └── Providers.Tests.cs
 │
 └── README.md                          this file
 ```
@@ -227,11 +277,11 @@ OllamaCopilot/
 
 ## Troubleshooting
 
-**No suggestions appear.** Verify Ollama is reachable: `curl http://your-server/api/tags`. Then confirm the model is FIM-capable and pulled. Check the status bar for an error.
+**No suggestions appear.** Click **Test** in Tools → Options → Unacquirable Completions; it sends a real completion and shows the error if one comes back. For Ollama, also check the server is reachable: `curl http://your-server/api/tags`. Then confirm the model is FIM-capable and pulled. Check the status bar for an error.
 
 **Suggestions appear but always look like prose / explanations.** You're using an instruct-tuned model. Switch to the base or `:code` variant — for example `qwen2.5-coder:7b-base` or `codellama:7b-code`.
 
-**Auth always fails.** Open _Credential Manager_ (Windows) → _Windows Credentials_ and look for `OllamaCopilot:Auth`. You can delete it there to reset. Re-enter the password in Tools → Options.
+**Auth always fails.** Open _Credential Manager_ (Windows) → _Windows Credentials_ and look for `UnacquirableCompletions:Auth`. You can delete it there to reset. Re-enter the password in Tools → Options.
 
 **Tab never inserts the suggestion.** Another extension may be eating Tab earlier in the command chain. Try briefly disabling other AI / IntelliSense extensions to isolate.
 

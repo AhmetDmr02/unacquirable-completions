@@ -4,7 +4,7 @@ using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Tagging;
 using Microsoft.VisualStudio.Utilities;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     [Export(typeof(IViewTaggerProvider))]
     [ContentType("code")]

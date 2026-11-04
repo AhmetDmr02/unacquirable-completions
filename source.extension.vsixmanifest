@@ -3,15 +3,17 @@
                  xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011"
                  xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="OllamaCopilot.f3d1e8a4-2c5e-4c1a-9ff7-3b9e4c8a7d51"
-              Version="1.2.1"
+    <Identity Id="UnacquirableCompletions.72de11bc-948c-4d3f-94ec-16c022cdcfec"
+              Version="2.2.0"
               Language="en-US"
-              Publisher="profanter.dev" />
-    <DisplayName>Ollama Code Completions</DisplayName>
-    <Description xml:space="preserve">Inline ghost-text autocomplete for Visual Studio, powered by a self-hosted Ollama instance using FIM (fill-in-the-middle) prompting. Supports HTTP Basic auth and credential storage in the Windows Credential Manager.</Description>
+              Publisher="AhmetDmr02" />
+    <DisplayName>Unacquirable Completions</DisplayName>
+    <Description xml:space="preserve">Free inline AI completions for Visual Studio 2022/2026. Your API, your model, nobody can pull the plug (like the supposed free tier ones that are sold billion times over). Fork of ollama-code-completions.</Description>
+    <MoreInfo>https://github.com/AhmetDmr02/unacquirable-completions</MoreInfo>
+    <License>LICENSE</License>
     <Icon>icon.png</Icon>
     <PreviewImage>icon.png</PreviewImage>
-    <Tags>ollama;ai;copilot;autocomplete;completion;fim;ghost-text</Tags>
+    <Tags>ai;autocomplete;completion;fim;ghost-text;llm;ollama;openai</Tags>
     <Categories>Coding;Tools</Categories>
   </Metadata>
   <Installation>

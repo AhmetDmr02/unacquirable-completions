@@ -13,7 +13,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     internal enum InsertionMode
     {
@@ -33,7 +33,7 @@ namespace OllamaCodeCompletions
     ///   keystroke → invalidate current suggestion
     ///             → debounce N ms
     ///             → snapshot prefix/suffix
-    ///             → call Ollama (cancellable)
+    ///             → call the configured provider (cancellable)
     ///             → if caret hasn't moved: render ghost text
     ///
     /// Tab accepts; Esc dismisses (handled by <see cref="CommandFilter"/>, which
@@ -49,12 +49,11 @@ namespace OllamaCodeCompletions
         }
 
         private readonly IWpfTextView _view;
-        private readonly OllamaClient _client = new OllamaClient();
         private readonly CompletionCache _cache = new CompletionCache();
 
         private CancellationTokenSource _cts;
         private IAdornmentLayer _layer;
-        private string _suggestion;          // raw text returned by Ollama (may be multi-line)
+        private string _suggestion;          // raw text returned by the provider (may be multi-line)
         // INVARIANT: _anchor and _suggestionSnapshot are always set together in
         // ShowSuggestion and cleared together in DismissSuggestion. If you add
         // another assignment site, maintain this invariant.
@@ -62,8 +61,9 @@ namespace OllamaCodeCompletions
         private ITextSnapshot _suggestionSnapshot; // snapshot at which the suggestion was rendered
         private InsertionMode _insertionMode;
         private bool _suppressBufferEvent;   // set while applying our own edits
-        private string _lastSeenModel;       // for detecting model changes that require a cache clear
+        private string _lastSeenProvider;    // provider|url|model identity, for clearing the cache when it changes
         private int _extraLineCount;         // lines 2..N of the current suggestion (0 for single-line)
+        private string _statusWhenDone;      // status bar text to restore after a command-triggered request
 
         public event EventHandler<SuggestionStateChangedEventArgs> SuggestionStateChanged;
 
@@ -95,6 +95,7 @@ namespace OllamaCodeCompletions
             // fires SuggestionStateChanged synchronously so the tagger invalidates
             // before the editor's next layout pass.
             DismissSuggestion("buffer changed");
+            _statusWhenDone = null;
 
             if (!IsExtensionEnabled()) return;
 
@@ -102,6 +103,18 @@ namespace OllamaCodeCompletions
             _cts?.Cancel();
             _cts = new CancellationTokenSource();
             _ = ScheduleAsync(SafeGetDebounceMs(), _cts.Token);
+        }
+
+        public void RequestNow(string statusWhenDone)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            DismissSuggestion("requested by command");
+            if (!IsExtensionEnabled()) return;
+
+            _statusWhenDone = statusWhenDone;
+            _cts?.Cancel();
+            _cts = new CancellationTokenSource();
+            _ = ScheduleAsync(0, _cts.Token);
         }
 
         private void OnCaretPositionChanged(object sender, CaretPositionChangedEventArgs e)
@@ -152,7 +165,7 @@ namespace OllamaCodeCompletions
                 // to TaskScheduler.UnobservedTaskException — neither logged nor surfaced.
                 // Log first, then surface in the status bar.
                 Logger.LogException("Error", ex);
-                await StatusBar.SetAsync("Ollama Code Completions: " + ex.Message).ConfigureAwait(false);
+                await StatusBar.SetAsync("Unacquirable Completions: " + ex.Message).ConfigureAwait(false);
             }
         }
 
@@ -165,7 +178,7 @@ namespace OllamaCodeCompletions
             OptionsPage opts = TryGetOptions();
             if (opts == null || !opts.Enabled) return;
 
-            // Clear the cache when the model changes so stale completions are not shown.
+            // Clear the cache when the provider or model changes so stale completions are not shown.
             CheckModelChange(opts);
 
             ITextSnapshot snapshot = _view.TextSnapshot;
@@ -191,16 +204,18 @@ namespace OllamaCodeCompletions
 
             // Classify context to decide single-line vs multi-line.
             string contentType = _view.TextBuffer.ContentType?.TypeName?.ToLowerInvariant() ?? "";
-            var (decision, source) = MultilineDecider.Decide(opts.MultilineMode, lineBeforeCursor, contentType);
+            var (decision, source) = MultilineDecider.Decide(opts.MultilineMode, lineBeforeCursor, contentType, lineAfterCursor);
             Logger.Log("MultilineDecision", $"{decision} ({source})");
 
             var stopTokens = new List<string> { "\n\n\n" };
             if (decision == MultilineDecision.Single)
                 stopTokens.Add("\n");
 
-            int effectiveMaxLines = decision == MultilineDecision.Single ? 1 : opts.MaxCompletionLines;
+            bool single = decision == MultilineDecision.Single;
+            int effectiveMaxLines = single ? 1 : opts.MaxCompletionLines;
+            int maxPredict = Math.Max(1, single ? opts.MaxPredictSingleLine : opts.MaxPredictMultiLine);
 
-            Logger.Log("Request", $"caret={caret} prefix={prefix.Length}ch suffix={suffix.Length}ch model={opts.Model} maxLines={effectiveMaxLines}");
+            Logger.Log("Request", $"caret={caret} prefix={prefix.Length}ch suffix={suffix.Length}ch model={opts.Model} maxLines={effectiveMaxLines} maxPredict={maxPredict}");
 
             // Cache check — serve from cache if possible to avoid a network round-trip.
             string cachedExact = _cache.TryGetExact(prefix, suffix);
@@ -219,36 +234,41 @@ namespace OllamaCodeCompletions
             }
             Logger.Log("Cache", "MISS");
 
-            string username = null, password = null;
-            if (opts.UseAuthentication)
-            {
-                var creds = CredentialStorage.Read();
-                username = creds.Username;
-                password = creds.Password;
-            }
+            Microsoft.CodeAnalysis.Document document = opts.IncludeRelatedTypes && IsCSharp(contentType)
+                ? RelatedTypes.TryGetDocument(snapshot)
+                : null;
+            int relatedBudget = Math.Max(0, opts.MaxRelatedChars);
+            var window = Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(prefixStart, suffixEnd);
 
-            await StatusBar.SetAsync("Ollama Code Completions: thinking…").ConfigureAwait(false);
+            ICompletionProvider provider = ProviderFactory.GetOrCreate(opts);
+            var request = new CompletionRequest
+            {
+                Prefix = prefix,
+                Suffix = suffix,
+                SingleLine = single,
+                MaxTokens = maxPredict,
+                Stop = stopTokens,
+                Temperature = opts.SendTemperature ? opts.Temperature : (double?)null,
+                TopP = opts.SendTopP ? opts.TopP : (double?)null,
+            };
+
+            await StatusBar.SetAsync("Unacquirable Completions: thinking…").ConfigureAwait(false);
 
             string completion;
             try
             {
-                completion = await _client.GetCompletionAsync(new OllamaClient.CompletionRequest
+                if (document != null)
                 {
-                    ServerUrl = opts.ServerUrl,
-                    Model = opts.Model,
-                    Prefix = prefix,
-                    Suffix = suffix,
-                    MaxPredict = opts.MaxPredict,
-                    TimeoutSeconds = opts.TimeoutSeconds,
-                    UseAuth = opts.UseAuthentication,
-                    Username = username,
-                    Password = password,
-                    StopTokens = stopTokens,
-                }, ct).ConfigureAwait(false);
+                    string related = await Task.Run(() => RelatedTypes.TryBuildAsync(document, window, caret, relatedBudget, ct), ct).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(related)) request.Prefix = related + request.Prefix;
+                }
+                completion = await provider.CompleteAsync(request, ct).ConfigureAwait(false);
             }
             finally
             {
-                await StatusBar.ClearAsync().ConfigureAwait(false);
+                string status = Interlocked.Exchange(ref _statusWhenDone, null);
+                if (status != null) await StatusBar.SetAsync(status).ConfigureAwait(false);
+                else await StatusBar.ClearAsync().ConfigureAwait(false);
             }
 
             ct.ThrowIfCancellationRequested();
@@ -589,17 +609,17 @@ namespace OllamaCodeCompletions
 
         // ---------------------- cache helpers ----------------------
 
-        /// <summary>Clears the cache when the model has changed since the last request.</summary>
+        /// <summary>Clears the cache when the provider, endpoint or model has changed since the last request.</summary>
         private void CheckModelChange(OptionsPage opts)
         {
-            string model = opts?.Model ?? string.Empty;
-            if (_lastSeenModel != null && _lastSeenModel != model)
+            //the multi-line mode is part of it: cached single-line results must not answer a multi-line request
+            string identity = opts == null ? string.Empty : ProviderFactory.Identity(opts) + "|" + opts.MultilineMode;
+            if (_lastSeenProvider != null && _lastSeenProvider != identity)
             {
                 _cache.Clear();
-                Logger.Log("Cache", $"CLEAR (model changed: {_lastSeenModel} -> {model})");
-                Logger.Log("Options", $"model changed: {_lastSeenModel} -> {model}");
+                Logger.Log("Cache", $"CLEAR (provider changed: {_lastSeenProvider} -> {identity})");
             }
-            _lastSeenModel = model;
+            _lastSeenProvider = identity;
         }
 
         // ---------------------- options access ----------------------
@@ -609,16 +629,16 @@ namespace OllamaCodeCompletions
             ThreadHelper.ThrowIfNotOnUIThread();
             try
             {
-                if (OllamaCodeCompletionsPackage.Instance != null)
-                    return OllamaCodeCompletionsPackage.Instance.Options;
+                if (UnacquirableCompletionsPackage.Instance != null)
+                    return UnacquirableCompletionsPackage.Instance.Options;
 
                 // Force-load the package if MEF beat the auto-load.
                 if (Package.GetGlobalService(typeof(SVsShell)) is IVsShell shell)
                 {
-                    var pkgGuid = new Guid(OllamaCodeCompletionsPackage.PackageGuidString);
+                    var pkgGuid = new Guid(UnacquirableCompletionsPackage.PackageGuidString);
                     shell.LoadPackage(ref pkgGuid, out _);
                 }
-                return OllamaCodeCompletionsPackage.Instance?.Options;
+                return UnacquirableCompletionsPackage.Instance?.Options;
             }
             catch (COMException ex)
             {
@@ -646,6 +666,9 @@ namespace OllamaCodeCompletions
         }
 
         // ---------------------- mid-line helpers ----------------------
+
+        private static bool IsCSharp(string contentType)
+            => contentType == "csharp" || contentType.StartsWith("csharp", StringComparison.Ordinal);
 
         private static bool HasNonWhitespaceAfterCursor(string lineAfterCursor)
             => !string.IsNullOrWhiteSpace(lineAfterCursor);

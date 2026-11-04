@@ -5,7 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows.Controls;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     internal sealed class PostCursorHidingTagger : ITagger<IntraTextAdornmentTag>, IDisposable
     {

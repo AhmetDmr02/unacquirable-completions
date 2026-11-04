@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
     /// Bounded LRU cache of post-processed completions, keyed by (prefix, suffix).

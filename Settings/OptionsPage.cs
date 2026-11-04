@@ -5,10 +5,10 @@ using System.Windows;
 using Microsoft.VisualStudio.Shell;
 using CancelEventArgs = System.ComponentModel.CancelEventArgs;
 
-namespace OllamaCodeCompletions
+namespace UnacquirableCompletions
 {
     /// <summary>
-    /// Tools → Options → Ollama Code Completions → General.
+    /// Tools → Options → Unacquirable Completions → General.
     ///
     /// Backed by a custom WPF UI (<see cref="OptionsPageControl"/>). All persisted
     /// properties keep their original names, defaults, and attributes — VS persists
@@ -23,32 +23,57 @@ namespace OllamaCodeCompletions
     /// </summary>
     public enum MultilineMode { Auto, Always, Never }
 
-    [Guid("a7e2f8b3-9c14-4f2d-8e6b-1f5d3c9a8e72")]
+    [Guid("b179110f-fff4-40cd-8824-858db36e4bf8")]
     [ComVisible(true)]
     public class OptionsPage : UIElementDialogPage
     {
         private const string CategoryConnection = "Connection";
         private const string CategoryAuthentication = "Authentication";
+        private const string CategoryGeneration = "Generation";
+        private const string CategoryAdvanced = "Advanced";
         private const string CategoryBehavior = "Behavior";
         private const string PasswordSentinel = "********";
 
         // --- Connection ---
 
         [Category(CategoryConnection)]
+        [DisplayName("Preset")]
+        [Description("Fills in provider type, URLs and authentication for a known service. Custom leaves them as set.")]
+        public ProviderPreset Preset { get; set; } = ProviderPreset.Ollama;
+
+        [Category(CategoryConnection)]
+        [DisplayName("Provider type")]
+        [Description("Ollama: native /api/generate. OpenAiFim: OpenAI-style completions with prompt + suffix. OpenAiChat: OpenAI-style chat completions. Set by the preset; choose the Custom preset to change it.")]
+        public ProviderKind ProviderKind { get; set; } = ProviderKind.Ollama;
+
+        [Category(CategoryConnection)]
         [DisplayName("Server URL")]
-        [Description("Base URL of the Ollama server, e.g. https://ollama.yourdomain.com (no trailing /api/generate).")]
+        [Description("Base URL of the API, e.g. http://localhost:11434 or https://api.openai.com/v1.")]
         public string ServerUrl { get; set; } = "http://localhost:11434";
 
         [Category(CategoryConnection)]
+        [DisplayName("Endpoint path")]
+        [Description("Path appended to the server URL for completion requests, e.g. /api/generate or /chat/completions.")]
+        public string EndpointPath { get; set; } = "/api/generate";
+
+        [Category(CategoryConnection)]
         [DisplayName("Model")]
-        [Description("Model name to use for FIM completion, e.g. qwen2.5-coder:1.5b.")]
+        [Description("Model name, e.g. qwen2.5-coder:1.5b or codestral-latest.")]
         public string Model { get; set; } = "qwen2.5-coder:1.5b";
 
         // --- Authentication ---
 
         [Category(CategoryAuthentication)]
-        [DisplayName("Use HTTP Basic authentication")]
-        [Description("If enabled, sends an Authorization: Basic <base64> header on every Ollama API request.")]
+        [DisplayName("Authentication")]
+        [Description("None, Bearer API key, HTTP Basic, or an API key in a custom header. Secrets are stored in the Windows Credential Manager.")]
+        public AuthMode AuthMode { get; set; } = AuthMode.None;
+
+        [Category(CategoryAuthentication)]
+        [DisplayName("API key header name")]
+        [Description("Header that carries the API key when Authentication is Header, e.g. x-api-key or api-key.")]
+        public string AuthHeaderName { get; set; } = "x-api-key";
+
+        [Browsable(false)]
         public bool UseAuthentication { get; set; } = false;
 
         [Category(CategoryAuthentication)]
@@ -62,7 +87,7 @@ namespace OllamaCodeCompletions
 
         [Category(CategoryAuthentication)]
         [DisplayName("Password")]
-        [Description("HTTP Basic auth password. Stored securely in the Windows Credential Manager (target: OllamaCopilot:Auth).")]
+        [Description("HTTP Basic auth password. Stored securely in the Windows Credential Manager (target: UnacquirableCompletions:Auth).")]
         [PasswordPropertyText(true)]
         public string Password
         {
@@ -99,13 +124,60 @@ namespace OllamaCodeCompletions
         public int MaxSuffixChars { get; set; } = 1024;
 
         [Category(CategoryBehavior)]
-        [DisplayName("Max tokens to predict")]
-        [Description("Upper bound on tokens to generate per suggestion (Ollama num_predict).")]
-        public int MaxPredict { get; set; } = 128;
+        [DisplayName("Include related C# types")]
+        [Description("C# only: also send the members of types used near the cursor that are declared elsewhere (other files, or far away in this one), so the model knows which fields and methods exist.")]
+        public bool IncludeRelatedTypes { get; set; } = true;
+
+        [Category(CategoryBehavior)]
+        [DisplayName("Max related-types characters")]
+        [Description("Upper limit for the related-types text added to each request. Closest types are kept first. Default: 3000.")]
+        public int MaxRelatedChars { get; set; } = 3000;
+
+        [Category(CategoryGeneration)]
+        [DisplayName("Send temperature")]
+        [Description("Untick for models that reject a temperature parameter (some reasoning models).")]
+        public bool SendTemperature { get; set; } = true;
+
+        [Category(CategoryGeneration)]
+        [DisplayName("Temperature")]
+        [Description("Sampling temperature. Low values give more predictable completions. Default 0.2.")]
+        public double Temperature { get; set; } = 0.2;
+
+        [Category(CategoryGeneration)]
+        [DisplayName("Send top_p")]
+        [Description("Untick for models that reject a top_p parameter.")]
+        public bool SendTopP { get; set; } = true;
+
+        [Category(CategoryGeneration)]
+        [DisplayName("top_p")]
+        [Description("Nucleus sampling cutoff. Default 0.95.")]
+        public double TopP { get; set; } = 0.95;
+
+        // --- Advanced ---
+
+        [Category(CategoryAdvanced)]
+        [DisplayName("FIM template")]
+        [Description("OpenAiFim only. None sends prompt + suffix and lets the server apply FIM tokens. Otherwise the prompt is wrapped in the chosen model family's FIM tokens.")]
+        public FimTemplate FimTemplate { get; set; } = FimTemplate.None;
+
+        [Category(CategoryAdvanced)]
+        [DisplayName("Extra request JSON")]
+        [Description("JSON object merged into every completion request body, e.g. {\"options\": {\"num_ctx\": 8192}}. A null value removes a field.")]
+        public string ExtraRequestJson { get; set; } = string.Empty;
+
+        [Category(CategoryBehavior)]
+        [DisplayName("Max tokens (single-line)")]
+        [Description("Upper bound on tokens to generate for a single-line suggestion. Default 64.")]
+        public int MaxPredictSingleLine { get; set; } = 64;
+
+        [Category(CategoryBehavior)]
+        [DisplayName("Max tokens (multi-line)")]
+        [Description("Upper bound on tokens to generate for a multi-line suggestion. Default 256.")]
+        public int MaxPredictMultiLine { get; set; } = 256;
 
         [Category(CategoryBehavior)]
         [DisplayName("Request timeout (seconds)")]
-        [Description("HTTP timeout for each Ollama request.")]
+        [Description("HTTP timeout for each completion request.")]
         public int TimeoutSeconds { get; set; } = 30;
 
         [Category(CategoryBehavior)]
@@ -115,8 +187,8 @@ namespace OllamaCodeCompletions
 
         [Category(CategoryBehavior)]
         [DisplayName("Max completion lines")]
-        [Description("Hard ceiling on the number of lines a single completion can produce, applied after all other filters. Default 6.")]
-        public int MaxCompletionLines { get; set; } = 6;
+        [Description("Hard ceiling on the number of lines a single completion can produce, applied after all other filters. Default 12.")]
+        public int MaxCompletionLines { get; set; } = 12;
 
         // --- Diagnostics ---
         // Backing fields hold the persisted state; setters mirror to Logger so it
@@ -126,7 +198,7 @@ namespace OllamaCodeCompletions
         private bool _logToFile = false;
         [Category(CategoryBehavior)]
         [DisplayName("Log to file")]
-        [Description("Write diagnostic events to %TEMP%\\OllamaCodeCompletions.log. Useful for bug reports.")]
+        [Description("Write diagnostic events to %TEMP%\\UnacquirableCompletions.log. Useful for bug reports.")]
         public bool LogToFile
         {
             get => _logToFile;
@@ -140,7 +212,7 @@ namespace OllamaCodeCompletions
         private bool _logToOutputPane = false;
         [Category(CategoryBehavior)]
         [DisplayName("Log to Output pane")]
-        [Description("Show diagnostic events in a dedicated 'Ollama Code Completions' pane in the Output window. Useful for live debugging.")]
+        [Description("Show diagnostic events in a dedicated 'Unacquirable Completions' pane in the Output window. Useful for live debugging.")]
         public bool LogToOutputPane
         {
             get => _logToOutputPane;
@@ -191,6 +263,14 @@ namespace OllamaCodeCompletions
 
         protected override void OnApply(PageApplyEventArgs e)
         {
+            JsonMerge.TryParseObject(ExtraRequestJson, out string jsonError);
+            if (jsonError != null)
+            {
+                e.ApplyBehavior = ApplyKind.CancelNoNavigate;
+                ((OptionsPageControl)Child).ShowStatus("Extra request JSON is invalid: " + jsonError);
+                return;
+            }
+
             Logger.FileEnabled = _logToFile;
             Logger.OutputPaneEnabled = _logToOutputPane;
 
@@ -199,6 +279,19 @@ namespace OllamaCodeCompletions
             ((OptionsPageControl)Child).SaveToPage();
 
             base.OnApply(e);
+            ProviderFactory.Invalidate();
+        }
+
+        public override void LoadSettingsFromStorage()
+        {
+            base.LoadSettingsFromStorage();
+
+            //settings saved before auth modes existed only had this flag
+            if (UseAuthentication && AuthMode == AuthMode.None)
+                AuthMode = AuthMode.Basic;
+            UseAuthentication = false;
+
+            ProviderFactory.Invalidate();
         }
     }
 }
