@@ -6,6 +6,7 @@ using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Formatting;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,9 +32,10 @@ namespace UnacquirableCompletions
     /// Owns the inline-suggestion lifecycle for one editor view:
     ///
     ///   keystroke → invalidate current suggestion
+    ///             → synchronous 0 ms cache check (exact + prefix extension)
     ///             → debounce N ms
-    ///             → snapshot prefix/suffix
-    ///             → call the configured provider (cancellable)
+    ///             → snapshot chunk-aligned prefix/suffix
+    ///             → call the configured provider (streaming + cancellable)
     ///             → if caret hasn't moved: render ghost text
     ///
     /// Tab accepts; Esc dismisses (handled by <see cref="CommandFilter"/>, which
@@ -42,6 +44,7 @@ namespace UnacquirableCompletions
     internal sealed class SuggestionSession
     {
         private static readonly object s_propertyKey = new object();
+        private static readonly long s_relatedCacheTtlTicks = Stopwatch.Frequency * 15;
 
         public static SuggestionSession GetOrCreate(IWpfTextView view)
         {
@@ -64,6 +67,20 @@ namespace UnacquirableCompletions
         private string _lastSeenProvider;    // provider|url|model identity, for clearing the cache when it changes
         private int _extraLineCount;         // lines 2..N of the current suggestion (0 for single-line)
         private string _statusWhenDone;      // status bar text to restore after a command-triggered request
+
+        // Per-view cached file header so DTE COM interop is not hit on every keystroke.
+        private string _lastHeaderFilePath;
+        private string _cachedFileHeader;
+
+        // Sticky RelatedTypes cache within the current prompt anchor bucket so consecutive
+        // keystrokes skip redundant Roslyn semantic walks AND keep the prompt prefix
+        // byte-for-byte stable for Ollama's KV cache unless a new identifier is typed.
+        private readonly object _relatedLock = new object();
+        private int _relatedAnchorStart = -1;
+        private int _relatedBudget = -1;
+        private long _relatedBuiltTimestamp;
+        private string _cachedRelatedBlock;
+        private HashSet<string> _knownWindowIdentifiers;
 
         public event EventHandler<SuggestionStateChangedEventArgs> SuggestionStateChanged;
 
@@ -89,6 +106,8 @@ namespace UnacquirableCompletions
         private void OnTextBufferChanged(object sender, TextContentChangedEventArgs e)
         {
             if (_suppressBufferEvent) return;
+            if (!ThreadHelper.CheckAccess()) return;
+            ThreadHelper.ThrowIfNotOnUIThread();
 
             // Always dismiss first — any buffer change (user typing, lightbulb,
             // refactoring, formatter) invalidates the current suggestion. Dismissal
@@ -97,19 +116,26 @@ namespace UnacquirableCompletions
             DismissSuggestion("buffer changed");
             _statusWhenDone = null;
 
-            if (!IsExtensionEnabled()) return;
+            OptionsPage opts = TryGetOptions();
+            if (opts == null || !opts.Enabled) return;
 
-            // Cancel any in-flight request and start a new debounced one.
+            // Cancel any in-flight request before checking cache or scheduling a new one.
             _cts?.Cancel();
+            _cts = null;
+
+            // Fast path: serve instantly from LRU cache (exact or typed-extension) with 0 ms delay.
+            if (TryShowFromCache(opts)) return;
+
             _cts = new CancellationTokenSource();
-            _ = ScheduleAsync(SafeGetDebounceMs(), _cts.Token);
+            _ = ScheduleAsync(Math.Max(0, opts.DebounceMs), _cts.Token);
         }
 
         public void RequestNow(string statusWhenDone)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             DismissSuggestion("requested by command");
-            if (!IsExtensionEnabled()) return;
+            OptionsPage opts = TryGetOptions();
+            if (opts == null || !opts.Enabled) return;
 
             _statusWhenDone = statusWhenDone;
             _cts?.Cancel();
@@ -181,71 +207,65 @@ namespace UnacquirableCompletions
             // Clear the cache when the provider or model changes so stale completions are not shown.
             CheckModelChange(opts);
 
-            ITextSnapshot snapshot = _view.TextSnapshot;
-            int caret = _view.Caret.Position.BufferPosition.Position;
-            int prefixStart = Math.Max(0, caret - Math.Max(0, opts.MaxPrefixChars));
-            int suffixEnd = Math.Min(snapshot.Length, caret + Math.Max(0, opts.MaxSuffixChars));
-            string prefix = snapshot.GetText(prefixStart, caret - prefixStart);
-            string suffix = snapshot.GetText(caret, suffixEnd - caret);
-
-            ITextSnapshotLine caretLine = snapshot.GetLineFromPosition(caret);
-            string lineBeforeCursor = snapshot.GetText(caretLine.Start.Position, caret - caretLine.Start.Position);
-            string lineAfterCursor = snapshot.GetText(caret, caretLine.End.Position - caret);
-
-            // Don't send empty-prefix-and-empty-suffix requests (cursor in totally empty file).
-            if (prefix.Length == 0 && suffix.Length == 0) return;
+            if (!TrySnapshotWindow(
+                    opts,
+                    out ITextSnapshot snapshot,
+                    out int caret,
+                    out int prefixStart,
+                    out int suffixEnd,
+                    out string codePrefix,
+                    out string suffix,
+                    out string lineBeforeCursor,
+                    out string lineAfterCursor))
+            {
+                return;
+            }
 
             ITrackingPoint anchor = snapshot.CreateTrackingPoint(caret, PointTrackingMode.Negative);
 
-            // Prepend file header so the model knows the language and project layout.
-            string fileHeader = FileHeaderBuilder.TryBuildFileHeader(_view);
-            if (!string.IsNullOrEmpty(fileHeader))
-                prefix = fileHeader + prefix;
+            string fileHeader = GetCachedFileHeader();
+            string cachePrefix = string.IsNullOrEmpty(fileHeader) ? codePrefix : fileHeader + codePrefix;
 
             // Classify context to decide single-line vs multi-line.
             string contentType = _view.TextBuffer.ContentType?.TypeName?.ToLowerInvariant() ?? "";
             var (decision, source) = MultilineDecider.Decide(opts.MultilineMode, lineBeforeCursor, contentType, lineAfterCursor);
             Logger.Log("MultilineDecision", $"{decision} ({source})");
 
-            var stopTokens = new List<string> { "\n\n\n" };
-            if (decision == MultilineDecision.Single)
-                stopTokens.Add("\n");
+            List<string> stopTokens = PromptWindow.BuildStopTokens(decision, lineBeforeCursor);
 
             bool single = decision == MultilineDecision.Single;
             int effectiveMaxLines = single ? 1 : opts.MaxCompletionLines;
             int maxPredict = Math.Max(1, single ? opts.MaxPredictSingleLine : opts.MaxPredictMultiLine);
 
-            Logger.Log("Request", $"caret={caret} prefix={prefix.Length}ch suffix={suffix.Length}ch model={opts.Model} maxLines={effectiveMaxLines} maxPredict={maxPredict}");
+            Logger.Log("Request", $"caret={caret} prefix={cachePrefix.Length}ch suffix={suffix.Length}ch model={opts.Model} maxLines={effectiveMaxLines} maxPredict={maxPredict}");
 
-            // Cache check — serve from cache if possible to avoid a network round-trip.
-            string cachedExact = _cache.TryGetExact(prefix, suffix);
-            if (cachedExact != null)
+            // Cache check — serve from cache if something arrived while debouncing.
+            if (TryLookupCache(cachePrefix, suffix, lineAfterCursor, out string cached, out string hitKind))
             {
-                Logger.Log("Cache", "HIT (exact)");
-                ShowSuggestion(anchor, cachedExact);
-                return;
-            }
-            string cachedExt = _cache.TryGetByExtension(prefix, suffix);
-            if (cachedExt != null)
-            {
-                Logger.Log("Cache", "HIT (extension)");
-                ShowSuggestion(anchor, cachedExt);
+                Logger.Log("Cache", $"HIT ({hitKind})");
+                ShowSuggestion(anchor, cached);
                 return;
             }
             Logger.Log("Cache", "MISS");
 
-            Microsoft.CodeAnalysis.Document document = opts.IncludeRelatedTypes && IsCSharp(contentType)
+            int relatedBudget = Math.Max(0, opts.MaxRelatedChars);
+            bool wantRelated = opts.IncludeRelatedTypes && relatedBudget > 0 && IsCSharp(contentType);
+            string cachedRelated = null;
+            bool reuseRelated = wantRelated && TryGetReusableRelatedBlock(prefixStart, relatedBudget, lineBeforeCursor, out cachedRelated);
+
+            Microsoft.CodeAnalysis.Document document = wantRelated && !reuseRelated
                 ? RelatedTypes.TryGetDocument(snapshot)
                 : null;
-            int relatedBudget = Math.Max(0, opts.MaxRelatedChars);
             var window = Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(prefixStart, suffixEnd);
 
             ICompletionProvider provider = ProviderFactory.GetOrCreate(opts);
             var request = new CompletionRequest
             {
-                Prefix = prefix,
+                Prefix = cachePrefix,
                 Suffix = suffix,
                 SingleLine = single,
+                MaxLines = effectiveMaxLines,
+                AllowLeadingNewline = string.IsNullOrWhiteSpace(lineBeforeCursor),
                 MaxTokens = maxPredict,
                 Stop = stopTokens,
                 Temperature = opts.SendTemperature ? opts.Temperature : (double?)null,
@@ -257,11 +277,35 @@ namespace UnacquirableCompletions
             string completion;
             try
             {
+                string related = cachedRelated;
                 if (document != null)
                 {
-                    string related = await Task.Run(() => RelatedTypes.TryBuildAsync(document, window, caret, relatedBudget, ct), ct).ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(related)) request.Prefix = related + request.Prefix;
+                    string freshRelated = await Task.Run(() => RelatedTypes.TryBuildAsync(document, window, caret, relatedBudget, ct), ct).ConfigureAwait(false);
+                    if (freshRelated != null)
+                    {
+                        related = freshRelated;
+                        StoreReusableRelatedBlock(prefixStart, relatedBudget, freshRelated, codePrefix, suffix);
+                    }
+                    else
+                    {
+                        // Keep any prior related block from this file if Roslyn timed out or hit a
+                        // transient mid-typing syntax hiccup, rather than stripping type context;
+                        // if there was none, cache the empty result so plain classes don't re-walk Roslyn.
+                        string fallback = GetFallbackRelatedBlock(relatedBudget);
+                        if (fallback != null)
+                            related = fallback;
+                        else
+                            StoreReusableRelatedBlock(prefixStart, relatedBudget, string.Empty, codePrefix, suffix);
+                    }
                 }
+
+                if (!string.IsNullOrEmpty(related))
+                {
+                    // Place immutable fileHeader first, then stable related declarations, then codePrefix
+                    // so every token up to `caret` stays prefix-aligned in the LLM's KV cache.
+                    request.Prefix = (fileHeader ?? string.Empty) + related + codePrefix;
+                }
+
                 completion = await provider.CompleteAsync(request, ct).ConfigureAwait(false);
             }
             finally
@@ -280,7 +324,7 @@ namespace UnacquirableCompletions
 
             // Store the post-processed completion before switching back to the UI thread.
             // The cache is thread-safe so calling Store here is fine.
-            _cache.Store(prefix, suffix, completion);
+            _cache.Store(cachePrefix, suffix, completion);
             Logger.Log("Cache", $"STORE (length={completion.Length}ch)");
 
             // Back to UI to render — re-validate that the world hasn't moved.
@@ -291,6 +335,219 @@ namespace UnacquirableCompletions
             if (currentCaret != anchorNow) return;
 
             ShowSuggestion(anchor, completion);
+        }
+
+        // ---------------------- snapshot & cache helpers ----------------------
+
+        private bool TryShowFromCache(OptionsPage opts)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_view.IsClosed) return false;
+
+            CheckModelChange(opts);
+
+            if (!TrySnapshotWindow(
+                    opts,
+                    out ITextSnapshot snapshot,
+                    out int caret,
+                    out _,
+                    out _,
+                    out string codePrefix,
+                    out string suffix,
+                    out _,
+                    out string lineAfterCursor))
+            {
+                return false;
+            }
+
+            string fileHeader = GetCachedFileHeader();
+            string cachePrefix = string.IsNullOrEmpty(fileHeader) ? codePrefix : fileHeader + codePrefix;
+
+            if (!TryLookupCache(cachePrefix, suffix, lineAfterCursor, out string cached, out string hitKind))
+                return false;
+
+            Logger.Log("Cache", $"HIT ({hitKind}) [sync]");
+            ITrackingPoint anchor = snapshot.CreateTrackingPoint(caret, PointTrackingMode.Negative);
+            ShowSuggestion(anchor, cached);
+            return true;
+        }
+
+        private bool TryLookupCache(string cachePrefix, string suffix, string lineAfterCursor, out string completion, out string hitKind)
+        {
+            completion = _cache.TryGetExact(cachePrefix, suffix);
+            hitKind = "exact";
+            if (completion == null)
+            {
+                completion = _cache.TryGetByExtension(cachePrefix, suffix);
+                hitKind = "extension";
+            }
+
+            if (string.IsNullOrWhiteSpace(completion))
+            {
+                completion = null;
+                return false;
+            }
+
+            if (HasNonWhitespaceAfterCursor(lineAfterCursor))
+            {
+                completion = CompletionPostProcessor.CapLines(completion, 1);
+                if (string.IsNullOrWhiteSpace(completion))
+                {
+                    completion = null;
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool TrySnapshotWindow(
+            OptionsPage opts,
+            out ITextSnapshot snapshot,
+            out int caret,
+            out int prefixStart,
+            out int suffixEnd,
+            out string codePrefix,
+            out string suffix,
+            out string lineBeforeCursor,
+            out string lineAfterCursor)
+        {
+            snapshot = _view.TextSnapshot;
+            caret = _view.Caret.Position.BufferPosition.Position;
+            prefixStart = PromptWindow.ComputePrefixStart(snapshot, caret, Math.Max(0, opts.MaxPrefixChars));
+            suffixEnd = Math.Min(snapshot.Length, caret + Math.Max(0, opts.MaxSuffixChars));
+            codePrefix = snapshot.GetText(prefixStart, caret - prefixStart);
+            suffix = snapshot.GetText(caret, suffixEnd - caret);
+
+            ITextSnapshotLine caretLine = snapshot.GetLineFromPosition(caret);
+            lineBeforeCursor = snapshot.GetText(caretLine.Start.Position, caret - caretLine.Start.Position);
+            lineAfterCursor = snapshot.GetText(caret, caretLine.End.Position - caret);
+
+            // Don't send empty-prefix-and-empty-suffix requests (cursor in totally empty file).
+            return codePrefix.Length > 0 || suffix.Length > 0;
+        }
+
+        private string GetCachedFileHeader()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                if (!_view.TextBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument doc)
+                    || string.IsNullOrEmpty(doc.FilePath))
+                {
+                    return null;
+                }
+
+                if (string.Equals(_lastHeaderFilePath, doc.FilePath, StringComparison.Ordinal))
+                    return _cachedFileHeader;
+
+                _lastHeaderFilePath = doc.FilePath;
+                _cachedFileHeader = FileHeaderBuilder.TryBuildFileHeader(_view);
+                return _cachedFileHeader;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private bool TryGetReusableRelatedBlock(int prefixStart, int budget, string lineBeforeCursor, out string related)
+        {
+            lock (_relatedLock)
+            {
+                if (_knownWindowIdentifiers == null
+                    || _relatedAnchorStart != prefixStart
+                    || _relatedBudget != budget
+                    || Stopwatch.GetTimestamp() - _relatedBuiltTimestamp > s_relatedCacheTtlTicks)
+                {
+                    related = null;
+                    return false;
+                }
+
+                // If the user typed an identifier on the current line that wasn't in the window
+                // when RelatedTypes last ran (e.g. a newly referenced class or enum), rebuild
+                // immediately so the model sees its members right away.
+                if (HasUnseenIdentifier(lineBeforeCursor, _knownWindowIdentifiers))
+                {
+                    related = null;
+                    return false;
+                }
+
+                related = _cachedRelatedBlock;
+                Logger.Log("Context", $"related types: reused {related?.Length ?? 0}ch (0ms)");
+                return true;
+            }
+        }
+
+        private string GetFallbackRelatedBlock(int budget)
+        {
+            lock (_relatedLock)
+            {
+                return _relatedBudget == budget && !string.IsNullOrEmpty(_cachedRelatedBlock)
+                    ? _cachedRelatedBlock
+                    : null;
+            }
+        }
+
+        private void StoreReusableRelatedBlock(int prefixStart, int budget, string relatedBlock, string codePrefix, string suffix)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            CollectIdentifiers(codePrefix, ids);
+            CollectIdentifiers(suffix, ids);
+
+            lock (_relatedLock)
+            {
+                _relatedAnchorStart = prefixStart;
+                _relatedBudget = budget;
+                _relatedBuiltTimestamp = Stopwatch.GetTimestamp();
+                _cachedRelatedBlock = relatedBlock;
+                _knownWindowIdentifiers = ids;
+            }
+        }
+
+        private static void CollectIdentifiers(string text, HashSet<string> target)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            int i = 0;
+            while (i < text.Length)
+            {
+                char ch = text[i];
+                if (char.IsLetter(ch) || ch == '_')
+                {
+                    int start = i++;
+                    while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_'))
+                        i++;
+                    if (i - start >= 2)
+                        target.Add(text.Substring(start, i - start));
+                }
+                else
+                {
+                    i++;
+                }
+            }
+        }
+
+        private static bool HasUnseenIdentifier(string lineBeforeCursor, HashSet<string> known)
+        {
+            if (string.IsNullOrEmpty(lineBeforeCursor)) return false;
+            int i = 0;
+            while (i < lineBeforeCursor.Length)
+            {
+                char ch = lineBeforeCursor[i];
+                if (char.IsLetter(ch) || ch == '_')
+                {
+                    int start = i++;
+                    while (i < lineBeforeCursor.Length && (char.IsLetterOrDigit(lineBeforeCursor[i]) || lineBeforeCursor[i] == '_'))
+                        i++;
+                    if (i - start >= 2 && !known.Contains(lineBeforeCursor.Substring(start, i - start)))
+                        return true;
+                }
+                else
+                {
+                    i++;
+                }
+            }
+            return false;
         }
 
         // ---------------------- rendering ----------------------
@@ -650,19 +907,6 @@ namespace UnacquirableCompletions
                 Logger.LogException("Options", ex);
                 return null;
             }
-        }
-
-        private static bool IsExtensionEnabled()
-        {
-            var o = TryGetOptions();
-            return o != null && o.Enabled;
-        }
-
-        private static int SafeGetDebounceMs()
-        {
-            var o = TryGetOptions();
-            int ms = o?.DebounceMs ?? 1000;
-            return Math.Max(0, ms);
         }
 
         // ---------------------- mid-line helpers ----------------------

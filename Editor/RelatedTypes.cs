@@ -67,7 +67,8 @@ namespace UnacquirableCompletions
                         Note(used, SecondHopPenalty + entry.Value, nearest, 0);
             }
 
-            var blocks = new List<string>();
+            string enclosingBlock = null;
+            int usedChars = Intro.Length;
 
             if (enclosing != null)
             {
@@ -76,26 +77,53 @@ namespace UnacquirableCompletions
                     .Where(m => !m.DeclaringSyntaxReferences.Any(r => r.SyntaxTree == root.SyntaxTree && window.IntersectsWith(r.Span)))
                     .ToList();
                 if (hidden.Count > 0)
-                    blocks.Add(Render(enclosing, hidden, "other members of the class being edited"));
+                {
+                    string candidate = Render(enclosing, hidden, "other members of the class being edited");
+                    if (usedChars + candidate.Length <= budget)
+                    {
+                        enclosingBlock = candidate;
+                        usedChars += candidate.Length;
+                    }
+                }
                 nearest.Remove(enclosing);
             }
 
-            foreach (INamedTypeSymbol type in nearest.OrderBy(p => p.Value).Select(p => p.Key).Cast<INamedTypeSymbol>())
+            // Pick external types in proximity order so the closest declarations win the budget,
+            // stopping once remaining budget cannot fit another type header (~32 chars) instead
+            // of calling expensive ToDisplayString() on dozens of out-of-budget 2nd-hop symbols.
+            var selectedExternal = new List<(string SortKey, string Block)>();
+            foreach (INamedTypeSymbol type in nearest
+                .OrderBy(p => p.Value)
+                .ThenBy(p => p.Key.Name, StringComparer.Ordinal)
+                .Select(p => p.Key)
+                .Cast<INamedTypeSymbol>())
             {
+                if (budget - usedChars < 32) break;
+                ct.ThrowIfCancellationRequested();
                 if (FullyVisible(type, root.SyntaxTree, window)) continue;
                 List<ISymbol> members = Members(type, includePrivate: false).ToList();
-                blocks.Add(Render(type, members, FileLabel(type)));
+                string label = FileLabel(type);
+                string block = Render(type, members, label);
+                if (usedChars + block.Length > budget) continue;
+
+                usedChars += block.Length;
+                selectedExternal.Add((label + "|" + type.Name, block));
             }
 
-            var sb = new StringBuilder(Intro);
-            int added = 0;
-            foreach (string block in blocks)
-            {
-                if (sb.Length + block.Length > budget) continue;
-                sb.Append(block);
-                added++;
-            }
-            return added == 0 ? null : sb.Append('\n').ToString();
+            if (enclosingBlock == null && selectedExternal.Count == 0)
+                return null;
+
+            // Emit the chosen external blocks in deterministic canonical order so cursor movement
+            // or re-typing an already-included symbol doesn't shuffle block order at token #0 and
+            // invalidate the LLM's entire prompt KV cache.
+            selectedExternal.Sort((a, b) => StringComparer.Ordinal.Compare(a.SortKey, b.SortKey));
+
+            var sb = new StringBuilder(usedChars + 2);
+            sb.Append(Intro);
+            if (enclosingBlock != null) sb.Append(enclosingBlock);
+            foreach (var item in selectedExternal)
+                sb.Append(item.Block);
+            return sb.Append('\n').ToString();
         }
 
         private static IEnumerable<ITypeSymbol> TypesOf(ISymbol symbol)

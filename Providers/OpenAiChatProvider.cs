@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -18,14 +19,17 @@ namespace UnacquirableCompletions
 
         protected override string ModelsPath => "/models";
 
-        //no stop sequences: a reply that opens with a code fence would stop at its first newline
+        protected override bool IsChatProvider => true;
+
+        //no stop sequences: a reply that opens with a code fence would stop at its first newline;
+        //streaming early-stop handles single-line and fenced replies without premature cutoff
         protected override JObject BuildPayload(CompletionRequest request)
         {
             var payload = new JObject
             {
                 ["model"] = Config.Model,
                 ["max_tokens"] = request.MaxTokens,
-                ["stream"] = false,
+                ["stream"] = true,
                 ["messages"] = new JArray
                 {
                     new JObject { ["role"] = "system", ["content"] = ChatPrompt.SystemMessage },
@@ -39,6 +43,30 @@ namespace UnacquirableCompletions
             AddIfSet(payload, "temperature", request.Temperature);
             AddIfSet(payload, "top_p", request.TopP);
             return payload;
+        }
+
+        protected override bool TryParseStreamLine(string line, out string delta, out bool done)
+        {
+            delta = null;
+            done = false;
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) return false;
+
+            string data = line.Substring(5).TrimStart();
+            if (data.Length == 0) return false;
+            if (data == "[DONE]")
+            {
+                done = true;
+                return true;
+            }
+
+            JObject body = JObject.Parse(data);
+            JToken choice = (body["choices"] as JArray)?.FirstOrDefault();
+            if (choice == null) return true;
+
+            delta = (string)choice["delta"]?["content"] ?? (string)choice["message"]?["content"];
+            JToken finish = choice["finish_reason"];
+            done = finish != null && finish.Type != JTokenType.Null;
+            return true;
         }
 
         protected override string ParseCompletion(JObject body)

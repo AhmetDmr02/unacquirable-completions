@@ -4,7 +4,7 @@
                  xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
     <Identity Id="UnacquirableCompletions.72de11bc-948c-4d3f-94ec-16c022cdcfec"
-              Version="2.2.0"
+              Version="2.2.4"
               Language="en-US"
               Publisher="AhmetDmr02" />
     <DisplayName>Unacquirable Completions</DisplayName>

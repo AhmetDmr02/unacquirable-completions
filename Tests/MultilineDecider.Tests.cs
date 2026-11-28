@@ -2,7 +2,7 @@
 //
 // To compile and run standalone (no test framework required):
 //   set CSC="C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe"
-//   %CSC% /define:TEST /langversion:9.0 /out:MultilineDeciderTests.exe Editor/MultilineDecider.cs Editor/CompletionPostProcessor.cs Tests/MultilineDecider.Tests.cs
+//   %CSC% /define:TEST /langversion:9.0 /out:MultilineDeciderTests.exe Editor/MultilineDecider.cs Editor/PromptWindow.cs Editor/CompletionPostProcessor.cs Tests/MultilineDecider.Tests.cs
 //   MultilineDeciderTests.exe
 //
 // The VSIX build does not define TEST, so this file contributes no types.
@@ -12,6 +12,8 @@ using System;
 
 namespace UnacquirableCompletions
 {
+    public enum MultilineMode { Auto, Always, Never }
+
     internal static class MultilineDeciderTests
     {
         static int _pass, _fail;
@@ -134,6 +136,41 @@ namespace UnacquirableCompletions
             CheckCap("trailing newline trimmed naturally", "a\nb\n", 1, "a");
             CheckCap("CRLF normalised on split", "a\r\nb\r\nc\r\nd", 2, "a\nb");
 
+            // ── PromptWindow (KV-cache stability & single-line stop tokens) ───────
+
+            string bigBuffer = "";
+            for (int i = 0; i < 200; i++)
+                bigBuffer += $"    public int MethodLine{i:D3}(int alpha, int beta) => alpha + beta;\n";
+
+            CheckBool("short caret starts at 0",
+                PromptWindow.ComputePrefixStart(bigBuffer, caret: 1500, maxPrefixChars: 4096) == 0, true);
+
+            int bucket1Start = PromptWindow.ComputePrefixStart(bigBuffer, caret: 4608, maxPrefixChars: 4096);
+            bool allSameInBucket1 = true;
+            for (int c = 4609; c < 4608 + PromptWindow.AnchorStride; c++)
+            {
+                if (PromptWindow.ComputePrefixStart(bigBuffer, c, 4096) != bucket1Start)
+                    allSameInBucket1 = false;
+            }
+            CheckBool("prefixStart stays identical across entire 512-char stride", allSameInBucket1, true);
+            CheckBool("prefixStart snaps cleanly to start of a line",
+                bucket1Start == 0 || bigBuffer[bucket1Start - 1] == '\n', true);
+
+            int bucket2Start = PromptWindow.ComputePrefixStart(bigBuffer, caret: 4608 + PromptWindow.AnchorStride, maxPrefixChars: 4096);
+            CheckBool("prefixStart advances cleanly at next 512-char boundary",
+                bucket2Start > bucket1Start && bigBuffer[bucket2Start - 1] == '\n', true);
+
+            var stopsCodeLine = PromptWindow.BuildStopTokens(MultilineDecision.Single, "    int x = ");
+            CheckBool("single-line after code stops on bare \\n", stopsCodeLine.Contains("\n"), true);
+
+            var stopsFreshLine = PromptWindow.BuildStopTokens(MultilineDecision.Single, "    ");
+            CheckBool("single-line on whitespace line avoids bare \\n trap",
+                !stopsFreshLine.Contains("\n") && stopsFreshLine.Contains("\n\n"), true);
+
+            var stopsMulti = PromptWindow.BuildStopTokens(MultilineDecision.Multi, "    ");
+            CheckBool("multi-line uses triple-newline backstop only",
+                !stopsMulti.Contains("\n") && !stopsMulti.Contains("\n\n") && stopsMulti.Contains("\n\n\n"), true);
+
             Console.WriteLine($"\n{_pass} passed, {_fail} failed.");
             return _fail == 0 ? 0 : 1;
         }
@@ -189,6 +226,22 @@ namespace UnacquirableCompletions
                 Console.WriteLine($"  FAIL  {name}");
                 Console.WriteLine($"        expected: <null>");
                 Console.WriteLine($"        actual:   {Fmt(actual)}");
+                _fail++;
+            }
+        }
+
+        static void CheckBool(string name, bool actual, bool expected)
+        {
+            if (actual == expected)
+            {
+                Console.WriteLine($"  PASS  {name}");
+                _pass++;
+            }
+            else
+            {
+                Console.WriteLine($"  FAIL  {name}");
+                Console.WriteLine($"        expected: {expected}");
+                Console.WriteLine($"        actual:   {actual}");
                 _fail++;
             }
         }

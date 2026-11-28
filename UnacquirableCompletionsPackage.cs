@@ -14,7 +14,7 @@ namespace UnacquirableCompletions
     ///    (the suggestion session, command filter) by the time the user starts typing.
     /// </summary>
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-    [InstalledProductRegistration("Unacquirable Completions", "Inline ghost-text autocomplete from your own model or API.", "2.2.0")]
+    [InstalledProductRegistration("Unacquirable Completions", "Inline ghost-text autocomplete from your own model or API.", "2.2.4")]
     [Guid(PackageGuidString)]
     [ProvideOptionPage(typeof(OptionsPage), "Unacquirable Completions", "General", 0, 0, true)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
@@ -35,7 +35,11 @@ namespace UnacquirableCompletions
             // Touch the OptionsPage early so LoadSettingsFromStorage runs and the
             // Logger.FileEnabled / OutputPaneEnabled flags are populated before any
             // [Attach] events fire on the very first opened text view.
-            _ = GetDialogPage(typeof(OptionsPage));
+            var opts = (OptionsPage)GetDialogPage(typeof(OptionsPage));
+            if (opts != null && opts.Enabled && ProviderFactory.GetOrCreate(opts) is OllamaProvider ollama)
+            {
+                ollama.TriggerBackgroundWarmup();
+            }
 
             await ToggleMultilineCommand.InitializeAsync(this);
         }

@@ -15,8 +15,9 @@
     <Buttons>
       <Button guid="guidCommandSet" id="cmdToggleMultiline" priority="0x0100" type="Button">
         <Parent guid="guidCommandSet" id="ToolsGroup"/>
+        <CommandFlag>TextChanges</CommandFlag>
         <Strings>
-          <ButtonText>Toggle Multi-line Completions</ButtonText>
+          <ButtonText>Cycle Multi-line Completions</ButtonText>
           <CanonicalName>.UnacquirableCompletions.ToggleMultiline</CanonicalName>
           <LocCanonicalName>.UnacquirableCompletions.ToggleMultiline</LocCanonicalName>
         </Strings>

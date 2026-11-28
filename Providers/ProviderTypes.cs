@@ -23,6 +23,8 @@ namespace UnacquirableCompletions
         public string Prefix { get; set; } = string.Empty;
         public string Suffix { get; set; } = string.Empty;
         public bool SingleLine { get; set; }
+        public int MaxLines { get; set; } = int.MaxValue;
+        public bool AllowLeadingNewline { get; set; }
         public int MaxTokens { get; set; } = 128;
         public IReadOnlyList<string> Stop { get; set; } = Array.Empty<string>();
         public double? Temperature { get; set; }

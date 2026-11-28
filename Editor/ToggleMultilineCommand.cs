@@ -15,8 +15,6 @@ namespace UnacquirableCompletions
         public static readonly Guid CommandSet = new Guid("3c5f8a2e-6b1d-4e7a-9f20-8d4b1c7e5a93");
         public const int CommandId = 0x0100;
 
-        private static MultilineMode s_modeBeforeAlways = MultilineMode.Auto;
-
         public static async Task InitializeAsync(AsyncPackage package)
         {
             await package.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -26,9 +24,30 @@ namespace UnacquirableCompletions
             command.BeforeQueryStatus += (s, e) =>
             {
                 ThreadHelper.ThrowIfNotOnUIThread();
-                command.Checked = UnacquirableCompletionsPackage.Instance?.Options.MultilineMode == MultilineMode.Always;
+                MultilineMode? mode = UnacquirableCompletionsPackage.Instance?.Options.MultilineMode;
+                command.Text = mode == null ? "Cycle Multi-line Completions" : "Multi-line Completions: " + Label(mode.Value);
             };
             commands.AddCommand(command);
+        }
+
+        private static MultilineMode Next(MultilineMode mode)
+        {
+            switch (mode)
+            {
+                case MultilineMode.Auto: return MultilineMode.Never;
+                case MultilineMode.Never: return MultilineMode.Always;
+                default: return MultilineMode.Auto;
+            }
+        }
+
+        private static string Label(MultilineMode mode)
+        {
+            switch (mode)
+            {
+                case MultilineMode.Never: return "OFF";
+                case MultilineMode.Always: return "ON";
+                default: return "Auto";
+            }
         }
 
         private static void Execute(AsyncPackage package)
@@ -37,20 +56,10 @@ namespace UnacquirableCompletions
             OptionsPage options = UnacquirableCompletionsPackage.Instance?.Options;
             if (options == null) return;
 
-            if (options.MultilineMode == MultilineMode.Always)
-            {
-                options.MultilineMode = s_modeBeforeAlways;
-            }
-            else
-            {
-                s_modeBeforeAlways = options.MultilineMode;
-                options.MultilineMode = MultilineMode.Always;
-            }
+            options.MultilineMode = Next(options.MultilineMode);
             options.SaveSettingsToStorage();
 
-            string status = options.MultilineMode == MultilineMode.Always
-                ? "Unacquirable Completions: multi-line ON"
-                : $"Unacquirable Completions: multi-line {options.MultilineMode}";
+            string status = "Unacquirable Completions: multi-line " + Label(options.MultilineMode);
             Logger.Log("Command", "multi-line mode -> " + options.MultilineMode);
             _ = StatusBar.SetAsync(status);
 

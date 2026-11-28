@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -14,7 +15,7 @@ namespace UnacquirableCompletions
 {
     internal abstract class HttpProviderBase : ICompletionProvider
     {
-        private static readonly HttpClient s_http = new HttpClient
+        protected static readonly HttpClient SharedHttp = new HttpClient
         {
             Timeout = TimeSpan.FromMinutes(2),
         };
@@ -35,15 +36,30 @@ namespace UnacquirableCompletions
 
         protected abstract string ModelsPath { get; }
 
+        protected virtual bool IsChatProvider => false;
+
         protected abstract JObject BuildPayload(CompletionRequest request);
 
         protected abstract string ParseCompletion(JObject body);
 
         protected abstract IEnumerable<string> ParseModels(JObject body);
 
+        protected virtual bool IsStreamingResponse(HttpResponseMessage resp)
+        {
+            string mediaType = resp?.Content?.Headers?.ContentType?.MediaType;
+            return string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+        }
+
+        protected virtual bool TryParseStreamLine(string line, out string delta, out bool done)
+        {
+            delta = null;
+            done = false;
+            return false;
+        }
+
         protected virtual bool AcceptCompletion(string completion, CompletionRequest request) => true;
 
-        public async Task<string> CompleteAsync(CompletionRequest request, CancellationToken ct)
+        public virtual async Task<string> CompleteAsync(CompletionRequest request, CancellationToken ct)
         {
             if (request == null) return null;
             if (string.IsNullOrWhiteSpace(Config.BaseUrl))
@@ -57,25 +73,48 @@ namespace UnacquirableCompletions
 
             using (var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(1, Config.TimeoutSeconds))))
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token))
-            using (var http = new HttpRequestMessage(HttpMethod.Post, url))
             {
-                http.Content = new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
-                ApplyAuth(http);
+                string payloadJson = payload.ToString(Formatting.None);
 
                 Logger.Log("Http", $"POST {url} kind={Config.Kind} model={Config.Model} maxTokens={request.MaxTokens} timeout={Config.TimeoutSeconds}s");
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    using (var resp = await s_http.SendAsync(http, HttpCompletionOption.ResponseContentRead, linked.Token).ConfigureAwait(false))
+                    using (var resp = await SendWithLoopbackFastPathAsync(
+                        targetUrl =>
+                        {
+                            var msg = new HttpRequestMessage(HttpMethod.Post, targetUrl)
+                            {
+                                Content = new StringContent(payloadJson, Encoding.UTF8, "application/json"),
+                            };
+                            ApplyAuth(msg);
+                            return msg;
+                        },
+                        url,
+                        HttpCompletionOption.ResponseHeadersRead,
+                        linked.Token).ConfigureAwait(false))
                     {
-                        string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        if (!resp.IsSuccessStatusCode)
+                        {
+                            string errBody = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            sw.Stop();
+                            Logger.Log("Http", $"{(int)resp.StatusCode} in {sw.ElapsedMilliseconds}ms");
+                            throw new ProviderException(DescribeError(resp, errBody));
+                        }
+
+                        string raw;
+                        if (IsStreamingResponse(resp))
+                        {
+                            raw = await ReadStreamingCompletionAsync(resp, request, linked.Token).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            raw = ParseCompletion(JObject.Parse(body));
+                        }
+
                         sw.Stop();
                         Logger.Log("Http", $"{(int)resp.StatusCode} in {sw.ElapsedMilliseconds}ms");
-
-                        if (!resp.IsSuccessStatusCode)
-                            throw new ProviderException(DescribeError(resp, body));
-
-                        string raw = ParseCompletion(JObject.Parse(body));
                         Logger.Log("Http", "reply: " + Truncate((raw ?? string.Empty).Replace("\r", "\\r").Replace("\n", "\\n"), 300));
                         string completion = FimText.StripSentinels(raw ?? string.Empty);
                         return AcceptCompletion(completion, request) ? completion : string.Empty;
@@ -103,43 +142,193 @@ namespace UnacquirableCompletions
             }
         }
 
+        private async Task<string> ReadStreamingCompletionAsync(HttpResponseMessage resp, CompletionRequest request, CancellationToken ct)
+        {
+            var sb = new StringBuilder();
+            using (Stream stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            using (ct.Register(() => { try { stream.Dispose(); } catch { } }))
+            {
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string line;
+                    try
+                    {
+                        line = await reader.ReadLineAsync().ConfigureAwait(false);
+                    }
+                    catch (ObjectDisposedException) when (ct.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(ct);
+                    }
+                    catch (IOException) when (ct.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(ct);
+                    }
+
+                    if (line == null) break;
+                    if (line.Length == 0) continue;
+
+                    if (!TryParseStreamLine(line, out string delta, out bool done))
+                        continue;
+
+                    if (!string.IsNullOrEmpty(delta))
+                    {
+                        sb.Append(delta);
+                        if (ShouldStopEarly(sb.ToString(), request, IsChatProvider))
+                            break;
+                    }
+
+                    if (done) break;
+                }
+            }
+
+            string raw = sb.ToString();
+            return IsChatProvider ? ChatPrompt.CleanReply(raw) : raw;
+        }
+
+        internal static bool ShouldStopEarly(string raw, CompletionRequest request, bool isChat)
+        {
+            if (string.IsNullOrEmpty(raw) || request == null) return false;
+
+            if (FimText.IndexOfSentinel(raw) >= 0) return true;
+
+            int maxLines = request.SingleLine ? 1 : (request.MaxLines > 0 ? request.MaxLines : int.MaxValue);
+            if (maxLines == int.MaxValue) return false;
+
+            if (isChat)
+            {
+                string trimmedStart = raw.TrimStart();
+                if (trimmedStart.StartsWith("```", StringComparison.Ordinal))
+                {
+                    int firstNl = trimmedStart.IndexOf('\n');
+                    if (firstNl < 0) return false;
+                    string inside = trimmedStart.Substring(firstNl + 1);
+                    if (inside.IndexOf("```", StringComparison.Ordinal) >= 0) return true;
+                    return CountNewlinesFrom(inside, 0) >= maxLines;
+                }
+            }
+
+            int start = 0;
+            if (request.AllowLeadingNewline)
+            {
+                int leadingNewlines = 0;
+                while (start < raw.Length && (raw[start] == '\r' || raw[start] == '\n'))
+                {
+                    if (raw[start] == '\n') leadingNewlines++;
+                    start++;
+                }
+                // Two or more blank lines with no code means the model has nothing to insert.
+                if (leadingNewlines >= 2) return true;
+                // Wait past a single leading newline so the model can emit the actual line.
+                if (start >= raw.Length) return false;
+            }
+
+            return CountNewlinesFrom(raw, start) >= maxLines;
+        }
+
+        private static int CountNewlinesFrom(string s, int start)
+        {
+            int count = 0;
+            for (int i = start; i < s.Length; i++)
+            {
+                if (s[i] == '\n') count++;
+            }
+            return count;
+        }
+
         public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(Config.BaseUrl))
                 throw new ProviderException("Server URL is not set.");
 
             string url = Config.Url(ModelsPath);
-            using (var http = new HttpRequestMessage(HttpMethod.Get, url))
+            Logger.Log("Http", $"GET {url}");
+            try
             {
-                ApplyAuth(http);
-                Logger.Log("Http", $"GET {url}");
-                try
-                {
-                    using (var resp = await s_http.SendAsync(http, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false))
+                using (var resp = await SendWithLoopbackFastPathAsync(
+                    targetUrl =>
                     {
-                        string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        Logger.Log("Http", $"{(int)resp.StatusCode}");
-                        if (!resp.IsSuccessStatusCode)
-                            throw new ProviderException(DescribeError(resp, body));
+                        var msg = new HttpRequestMessage(HttpMethod.Get, targetUrl);
+                        ApplyAuth(msg);
+                        return msg;
+                    },
+                    url,
+                    HttpCompletionOption.ResponseContentRead,
+                    ct).ConfigureAwait(false))
+                {
+                    string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    Logger.Log("Http", $"{(int)resp.StatusCode}");
+                    if (!resp.IsSuccessStatusCode)
+                        throw new ProviderException(DescribeError(resp, body));
 
-                        return ParseModels(JObject.Parse(body))
-                            .Where(m => !string.IsNullOrWhiteSpace(m))
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .OrderBy(m => m, StringComparer.OrdinalIgnoreCase)
-                            .ToList();
-                    }
-                }
-                catch (HttpRequestException ex)
-                {
-                    Logger.LogException("Http", ex);
-                    throw new ProviderException("Cannot reach server: " + ex.GetBaseException().Message);
-                }
-                catch (JsonReaderException ex)
-                {
-                    Logger.LogException("Http", ex);
-                    throw new ProviderException("Server returned invalid JSON.");
+                    return ParseModels(JObject.Parse(body))
+                        .Where(m => !string.IsNullOrWhiteSpace(m))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(m => m, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
                 }
             }
+            catch (HttpRequestException ex)
+            {
+                Logger.LogException("Http", ex);
+                throw new ProviderException("Cannot reach server: " + ex.GetBaseException().Message);
+            }
+            catch (JsonReaderException ex)
+            {
+                Logger.LogException("Http", ex);
+                throw new ProviderException("Server returned invalid JSON.");
+            }
+        }
+
+        /// <summary>
+        /// .NET Framework 4.7.2's HttpWebRequest lacks Happy Eyeballs: connecting to "localhost"
+        /// on Windows tries IPv6 [::1] synchronously first and stalls ~2,000 ms on TCP SYN timeout
+        /// whenever a local server (such as Ollama, LM Studio, or llama.cpp) binds only 127.0.0.1
+        /// and the pooled socket was closed or cancelled. Prefer 127.0.0.1 first and transparently
+        /// fall back to the original "localhost" URL if an IPv6-only listener refuses 127.0.0.1.
+        /// </summary>
+        protected static async Task<HttpResponseMessage> SendWithLoopbackFastPathAsync(
+            Func<string, HttpRequestMessage> requestFactory,
+            string url,
+            HttpCompletionOption completionOption,
+            CancellationToken ct)
+        {
+            string fastUrl = PreferLoopbackIpv4(url);
+            if (!string.Equals(fastUrl, url, StringComparison.Ordinal))
+            {
+                try
+                {
+                    using (HttpRequestMessage fastReq = requestFactory(fastUrl))
+                    {
+                        return await SharedHttp.SendAsync(fastReq, completionOption, ct).ConfigureAwait(false);
+                    }
+                }
+                catch (HttpRequestException) when (!ct.IsCancellationRequested)
+                {
+                    // Fall through to original "localhost" URL in case the server is IPv6-only.
+                }
+            }
+
+            using (HttpRequestMessage req = requestFactory(url))
+            {
+                return await SharedHttp.SendAsync(req, completionOption, ct).ConfigureAwait(false);
+            }
+        }
+
+        internal static string PreferLoopbackIpv4(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return url;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri)) return url;
+            if (!string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)) return url;
+            if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                return url;
+            }
+
+            var builder = new UriBuilder(uri) { Host = "127.0.0.1" };
+            return builder.Uri.AbsoluteUri;
         }
 
         protected static void AddIfSet(JObject target, string name, double? value)
@@ -159,7 +348,7 @@ namespace UnacquirableCompletions
             return result;
         }
 
-        private void ApplyAuth(HttpRequestMessage http)
+        protected void ApplyAuth(HttpRequestMessage http)
         {
             switch (Config.Auth)
             {

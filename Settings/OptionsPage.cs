@@ -76,6 +76,9 @@ namespace UnacquirableCompletions
         [Browsable(false)]
         public bool UseAuthentication { get; set; } = false;
 
+        [Browsable(false)]
+        public int SettingsVersion { get; set; } = 0;
+
         [Category(CategoryAuthentication)]
         [DisplayName("Username")]
         [Description("HTTP Basic auth username. Stored alongside the password in the Windows Credential Manager.")]
@@ -110,8 +113,8 @@ namespace UnacquirableCompletions
 
         [Category(CategoryBehavior)]
         [DisplayName("Debounce delay (ms)")]
-        [Description("Idle time after the last keystroke before requesting a suggestion. Default: 1000 ms.")]
-        public int DebounceMs { get; set; } = 1000;
+        [Description("Idle time after the last keystroke before requesting a suggestion. Default: 300 ms.")]
+        public int DebounceMs { get; set; } = 300;
 
         [Category(CategoryBehavior)]
         [DisplayName("Max prefix characters")]
@@ -290,6 +293,16 @@ namespace UnacquirableCompletions
             if (UseAuthentication && AuthMode == AuthMode.None)
                 AuthMode = AuthMode.Basic;
             UseAuthentication = false;
+
+            // One-time migration from the old 1000ms default so existing installs
+            // immediately get responsive completions while respecting future edits.
+            if (SettingsVersion < 1)
+            {
+                if (DebounceMs == 1000)
+                    DebounceMs = 300;
+                SettingsVersion = 1;
+                try { SaveSettingsToStorage(); } catch { }
+            }
 
             ProviderFactory.Invalidate();
         }

@@ -27,11 +27,11 @@ def quicksort(arr):
 
 - **Any provider** — Ollama, OpenAI-compatible FIM endpoints, or OpenAI-compatible chat APIs, with presets for common services (see [Providers](#providers)).
 - **FIM autocomplete** — sends prefix and suffix natively where the API supports it, or wraps them in the model's FIM tokens, so FIM-capable code models (qwen2.5-coder, codellama, codegemma, deepseek-coder, starcoder2, Codestral, …) work out of the box.
-- **Debounced** — 1000 ms by default; in-flight requests are cancelled the moment you keep typing.
+- **Debounced** — 300 ms by default; in-flight requests are cancelled the moment you keep typing.
 - **Instant cache replay** — backspacing over a recent suggestion or typing the first character of one re-shows it immediately from an in-memory LRU cache, with no network call and no debounce delay.
 - **File-path prompt header** — the file's solution-relative path is prepended as a comment (`// File: src/Services/UserService.cs`) so the model knows the language and can pick up project conventions from directory names.
 - **Output post-processing** — raw FIM output is cleaned before display: leading newlines on fresh lines are stripped, mid-line completions are truncated to one line, suffix overlap with existing buffer text is removed, unbalanced brackets are truncated, echoed prefix text is stripped, and a configurable line cap is applied.
-- **Smart multi-line control** — a built-in classifier decides whether to request a single-line or multi-line completion based on the context (comment, block opener, blank line, etc.). Overridable via the _Multi-line completions_ setting, or toggled on the fly with **Alt+M** (Tools → Toggle Multi-line Completions; rebind under Tools → Options → Environment → Keyboard, command `UnacquirableCompletions.ToggleMultiline`).
+- **Smart multi-line control** — a built-in classifier decides whether to request a single-line or multi-line completion based on the context (comment, block opener, blank line, etc.). Overridable via the _Multi-line completions_ setting, or cycled on the fly with **Alt+M**: Auto → OFF (single-line) → ON (always multi-line) → Auto. The Tools menu shows the current mode; rebind under Tools → Options → Environment → Keyboard, command `UnacquirableCompletions.ToggleMultiline`.
 - **Related C# types** — for C# files, the members of classes, structs, interfaces and enums used near the cursor but declared elsewhere are added to the prompt (signatures only), so the model sees which fields and methods really exist.
 - **Inline ghost text** — multi-line suggestions render in a faded color directly in the editor, aligned with your code's font.
 - **Tab to accept, Esc to dismiss** — only intercepted when a suggestion is actually showing.
@@ -99,7 +99,7 @@ Open **Tools → Options → Unacquirable Completions → General**.
 | Context        | Max suffix characters         | `1024`                   | Context after the cursor.                                           |
 | Context        | Related C# types              | on, `3000`               | C# only: members of types used near the cursor that are declared elsewhere, closest first, up to this many characters. Built from Visual Studio's own C# compiler with a 400 ms limit. |
 | Behavior       | Enabled                       | `true`                   | Global kill-switch.                                                 |
-| Behavior       | Debounce delay (ms)           | `1000`                   | Idle time after the last keystroke before a request fires.          |
+| Behavior       | Debounce delay (ms)           | `300`                    | Idle time after the last keystroke before a request fires.          |
 | Advanced       | FIM template                  | `None`                   | `OpenAiFim` only. `None` sends `prompt` + `suffix`; otherwise the prompt is wrapped in Qwen, DeepSeek, CodeLlama or StarCoder FIM tokens. |
 | Advanced       | Extra request JSON            | _(empty)_                | JSON object merged into every request body. A `null` value removes a field. |
 
@@ -237,7 +237,7 @@ unacquirable-completions/
 │   ├── CompletionPostProcessor.cs     Cleans raw FIM output (8-stage pipeline, incl. line cap)
 │   ├── MultilineDecider.cs            Classifies context → single-line or multi-line decision
 │   ├── RelatedTypes.cs                Roslyn: outlines of C# types used near the cursor
-│   ├── ToggleMultilineCommand.cs      Alt+M command that toggles multi-line mode
+│   ├── ToggleMultilineCommand.cs      Alt+M command that cycles multi-line mode
 │   └── CompletionCache.cs             Per-view bounded LRU cache (prefix, suffix) → completion
 │
 ├── Providers/
