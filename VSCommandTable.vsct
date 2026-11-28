@@ -22,11 +22,21 @@
           <LocCanonicalName>.UnacquirableCompletions.ToggleMultiline</LocCanonicalName>
         </Strings>
       </Button>
+      <Button guid="guidCommandSet" id="cmdTogglePause" priority="0x0101" type="Button">
+        <Parent guid="guidCommandSet" id="ToolsGroup"/>
+        <CommandFlag>TextChanges</CommandFlag>
+        <Strings>
+          <ButtonText>Pause Completions</ButtonText>
+          <CanonicalName>.UnacquirableCompletions.TogglePause</CanonicalName>
+          <LocCanonicalName>.UnacquirableCompletions.TogglePause</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
   <KeyBindings>
     <KeyBinding guid="guidCommandSet" id="cmdToggleMultiline" editor="guidVSStd97" key1="M" mod1="Alt"/>
+    <KeyBinding guid="guidCommandSet" id="cmdTogglePause" editor="guidVSStd97" key1="M" mod1="Alt Shift"/>
   </KeyBindings>
 
   <Symbols>
@@ -34,6 +44,7 @@
     <GuidSymbol name="guidCommandSet" value="{3c5f8a2e-6b1d-4e7a-9f20-8d4b1c7e5a93}">
       <IDSymbol name="ToolsGroup" value="0x1020"/>
       <IDSymbol name="cmdToggleMultiline" value="0x0100"/>
+      <IDSymbol name="cmdTogglePause" value="0x0101"/>
     </GuidSymbol>
   </Symbols>
 </CommandTable>

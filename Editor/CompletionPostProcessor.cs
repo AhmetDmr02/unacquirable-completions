@@ -240,6 +240,18 @@ namespace UnacquirableCompletions
                     return completion.Substring(n);
             }
 
+            // Single-char PascalCase identifier echo (e.g. user typed "    C" and model
+            // emitted "Clear();" instead of "lear();"), without touching operators like "=".
+            char last = lineBeforeCursor[lineBeforeCursor.Length - 1];
+            bool standaloneStart = lineBeforeCursor.Length == 1
+                || (!char.IsLetterOrDigit(lineBeforeCursor[lineBeforeCursor.Length - 2])
+                    && lineBeforeCursor[lineBeforeCursor.Length - 2] != '_');
+            if (standaloneStart && char.IsUpper(last) && completion.Length >= 2
+                && completion[0] == last && char.IsLower(completion[1]))
+            {
+                return completion.Substring(1);
+            }
+
             return completion;
         }
     }

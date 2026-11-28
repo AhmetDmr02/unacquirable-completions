@@ -14,7 +14,7 @@ namespace UnacquirableCompletions
     ///    (the suggestion session, command filter) by the time the user starts typing.
     /// </summary>
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-    [InstalledProductRegistration("Unacquirable Completions", "Inline ghost-text autocomplete from your own model or API.", "2.2.4")]
+    [InstalledProductRegistration("Unacquirable Completions", "Inline ghost-text autocomplete from your own model or API.", "2.2.6")]
     [Guid(PackageGuidString)]
     [ProvideOptionPage(typeof(OptionsPage), "Unacquirable Completions", "General", 0, 0, true)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
@@ -42,6 +42,7 @@ namespace UnacquirableCompletions
             }
 
             await ToggleMultilineCommand.InitializeAsync(this);
+            await TogglePauseCommand.InitializeAsync(this);
         }
 
         /// <summary>

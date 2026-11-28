@@ -134,6 +134,13 @@ namespace UnacquirableCompletions
                 bufferAfterCursor: "",
                 expected:          "=5");  // "=" alone is length 1, below threshold
 
+            Check("single-char PascalCase identifier echo stripped (C + Clear(); → lear();)",
+                raw:               "Clear();",
+                lineBeforeCursor:  "    C",
+                lineAfterCursor:   "",
+                bufferAfterCursor: "",
+                expected:          "lear();");
+
             // Filter 7 — whitespace-only after all trimming
             Check("only-whitespace result discarded",
                 raw:               "   ",

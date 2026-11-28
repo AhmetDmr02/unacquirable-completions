@@ -117,6 +117,11 @@ namespace UnacquirableCompletions
         public int DebounceMs { get; set; } = 300;
 
         [Category(CategoryBehavior)]
+        [DisplayName("Esc cooldown (ms)")]
+        [Description("Quiet period after pressing Esc on a suggestion before automatic suggestions trigger again. Set to 0 to disable. Default: 2000 ms.")]
+        public int EscCooldownMs { get; set; } = 2000;
+
+        [Category(CategoryBehavior)]
         [DisplayName("Max prefix characters")]
         [Description("Maximum number of characters before the cursor sent as context.")]
         public int MaxPrefixChars { get; set; } = 4096;

@@ -49,30 +49,39 @@ namespace UnacquirableCompletions
 
                 var session = SuggestionSession.GetOrCreate(_view);
 
-                if (pguidCmdGroup == VSConstants.VSStd2K && session.HasActiveSuggestion)
+                if (pguidCmdGroup == VSConstants.VSStd2K)
                 {
                     var id = (VSConstants.VSStd2KCmdID)nCmdID;
-                    if (id == VSConstants.VSStd2KCmdID.TAB || id == VSConstants.VSStd2KCmdID.BACKTAB)
+                    if (session.HasActiveSuggestion)
                     {
-                        if (session.AcceptSuggestion())
+                        if (id == VSConstants.VSStd2KCmdID.TAB || id == VSConstants.VSStd2KCmdID.BACKTAB)
                         {
-                            Logger.Log("Command", "TAB accepted");
+                            if (session.AcceptSuggestion())
+                            {
+                                Logger.Log("Command", "TAB accepted");
+                                return VSConstants.S_OK;
+                            }
+                        }
+                        else if (id == VSConstants.VSStd2KCmdID.CANCEL)
+                        {
+                            session.DismissOnEsc();
+                            Logger.Log("Command", "ESC dismissed");
                             return VSConstants.S_OK;
+                        }
+                        else if (id == VSConstants.VSStd2KCmdID.RETURN)
+                        {
+                            // Pressing Enter while a ghost is showing should drop it
+                            // and let the editor handle the newline normally.
+                            session.DismissSuggestion("return pressed");
+                            Logger.Log("Command", "RETURN dismissed");
+                            // fall through
                         }
                     }
                     else if (id == VSConstants.VSStd2KCmdID.CANCEL)
                     {
-                        session.DismissSuggestion("esc pressed");
-                        Logger.Log("Command", "ESC dismissed");
-                        return VSConstants.S_OK;
-                    }
-                    else if (id == VSConstants.VSStd2KCmdID.RETURN)
-                    {
-                        // Pressing Enter while a ghost is showing should drop it
-                        // and let the editor handle the newline normally.
-                        session.DismissSuggestion("return pressed");
-                        Logger.Log("Command", "RETURN dismissed");
-                        // fall through
+                        // Pressing Esc while a request is in-flight ("thinking…") also cancels it
+                        // and arms the Esc cooldown while still letting Esc flow to the editor.
+                        session.DismissOnEsc();
                     }
                 }
             }

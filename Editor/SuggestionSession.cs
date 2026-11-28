@@ -1,4 +1,7 @@
 using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.ComponentModelHost;
+using Microsoft.VisualStudio.Language.Intellisense;
+using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
@@ -46,6 +49,12 @@ namespace UnacquirableCompletions
         private static readonly object s_propertyKey = new object();
         private static readonly long s_relatedCacheTtlTicks = Stopwatch.Frequency * 15;
 
+        /// <summary>
+        /// Session-wide temporary pause toggled via Alt+Shift+M (Tools → Pause Completions).
+        /// Resets automatically when Visual Studio restarts so persisted Enabled isn't altered.
+        /// </summary>
+        public static volatile bool IsTemporarilyPaused;
+
         public static SuggestionSession GetOrCreate(IWpfTextView view)
         {
             return view.Properties.GetOrCreateSingletonProperty(s_propertyKey, () => new SuggestionSession(view));
@@ -67,6 +76,7 @@ namespace UnacquirableCompletions
         private string _lastSeenProvider;    // provider|url|model identity, for clearing the cache when it changes
         private int _extraLineCount;         // lines 2..N of the current suggestion (0 for single-line)
         private string _statusWhenDone;      // status bar text to restore after a command-triggered request
+        private long _suppressUntilTimestamp; // Stopwatch timestamp until which auto-triggers are suppressed after an override
 
         // Per-view cached file header so DTE COM interop is not hit on every keystroke.
         private string _lastHeaderFilePath;
@@ -113,27 +123,43 @@ namespace UnacquirableCompletions
             // refactoring, formatter) invalidates the current suggestion. Dismissal
             // fires SuggestionStateChanged synchronously so the tagger invalidates
             // before the editor's next layout pass.
+            // Never synchronously re-show from cache inside TextBuffer.Changed: during
+            // ITextEdit.Apply() the caret has not moved past the typed character yet,
+            // which previously anchored cached completions before typed characters ("ear();Cl").
             DismissSuggestion("buffer changed");
             _statusWhenDone = null;
+
+            // Cancel any in-flight request.
+            _cts?.Cancel();
+            _cts = null;
+
+            if (IsTemporarilyPaused || IsInEscCooldown())
+                return;
 
             OptionsPage opts = TryGetOptions();
             if (opts == null || !opts.Enabled) return;
 
-            // Cancel any in-flight request before checking cache or scheduling a new one.
+            _cts = new CancellationTokenSource();
+            _ = ScheduleAsync(Math.Max(0, opts.DebounceMs), _cts.Token);
+        }
+
+        public void DismissOnEsc()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            DismissSuggestion("esc pressed");
             _cts?.Cancel();
             _cts = null;
 
-            // Fast path: serve instantly from LRU cache (exact or typed-extension) with 0 ms delay.
-            if (TryShowFromCache(opts)) return;
-
-            _cts = new CancellationTokenSource();
-            _ = ScheduleAsync(Math.Max(0, opts.DebounceMs), _cts.Token);
+            OptionsPage opts = TryGetOptions();
+            ArmEscCooldown(opts);
         }
 
         public void RequestNow(string statusWhenDone)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             DismissSuggestion("requested by command");
+            _suppressUntilTimestamp = 0;
+            if (IsTemporarilyPaused) return;
             OptionsPage opts = TryGetOptions();
             if (opts == null || !opts.Enabled) return;
 
@@ -141,6 +167,33 @@ namespace UnacquirableCompletions
             _cts?.Cancel();
             _cts = new CancellationTokenSource();
             _ = ScheduleAsync(0, _cts.Token);
+        }
+
+        public void CancelAndDismiss(string reason)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            _cts?.Cancel();
+            _cts = null;
+            DismissSuggestion(reason);
+        }
+
+        private void ArmEscCooldown(OptionsPage opts)
+        {
+            int cooldownMs = opts?.EscCooldownMs ?? 2000;
+            if (cooldownMs <= 0)
+            {
+                _suppressUntilTimestamp = 0;
+                return;
+            }
+            long ticks = (long)(Stopwatch.Frequency * (cooldownMs / 1000.0));
+            _suppressUntilTimestamp = Stopwatch.GetTimestamp() + ticks;
+            Logger.Log("Dismiss", $"esc cooldown armed for {cooldownMs}ms");
+        }
+
+        private bool IsInEscCooldown()
+        {
+            long until = Interlocked.Read(ref _suppressUntilTimestamp);
+            return until != 0 && Stopwatch.GetTimestamp() < until;
         }
 
         private void OnCaretPositionChanged(object sender, CaretPositionChangedEventArgs e)
@@ -199,7 +252,7 @@ namespace UnacquirableCompletions
         {
             // Snapshot context on the UI thread.
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
-            if (_view.IsClosed) return;
+            if (_view.IsClosed || IsTemporarilyPaused || IsInEscCooldown()) return;
 
             OptionsPage opts = TryGetOptions();
             if (opts == null || !opts.Enabled) return;
@@ -338,39 +391,6 @@ namespace UnacquirableCompletions
         }
 
         // ---------------------- snapshot & cache helpers ----------------------
-
-        private bool TryShowFromCache(OptionsPage opts)
-        {
-            ThreadHelper.ThrowIfNotOnUIThread();
-            if (_view.IsClosed) return false;
-
-            CheckModelChange(opts);
-
-            if (!TrySnapshotWindow(
-                    opts,
-                    out ITextSnapshot snapshot,
-                    out int caret,
-                    out _,
-                    out _,
-                    out string codePrefix,
-                    out string suffix,
-                    out _,
-                    out string lineAfterCursor))
-            {
-                return false;
-            }
-
-            string fileHeader = GetCachedFileHeader();
-            string cachePrefix = string.IsNullOrEmpty(fileHeader) ? codePrefix : fileHeader + codePrefix;
-
-            if (!TryLookupCache(cachePrefix, suffix, lineAfterCursor, out string cached, out string hitKind))
-                return false;
-
-            Logger.Log("Cache", $"HIT ({hitKind}) [sync]");
-            ITrackingPoint anchor = snapshot.CreateTrackingPoint(caret, PointTrackingMode.Negative);
-            ShowSuggestion(anchor, cached);
-            return true;
-        }
 
         private bool TryLookupCache(string cachePrefix, string suffix, string lineAfterCursor, out string completion, out string hitKind)
         {
@@ -827,22 +847,46 @@ namespace UnacquirableCompletions
         {
             if (!HasActiveSuggestion || _anchor == null) return false;
 
+            ITextSnapshot beforeSnapshot = _view.TextSnapshot;
+            int pos = _anchor.GetPosition(beforeSnapshot);
+            int caretPos = _view.Caret.Position.BufferPosition.Position;
+
+            // Never insert at a skewed anchor (e.g. if an edit ever advanced the caret past a
+            // Negative-tracking anchor, which would insert "ear();" before "Cl" -> "ear();Cl").
+            if (pos != caretPos)
+            {
+                DismissSuggestion("anchor/caret mismatch on accept");
+                return false;
+            }
+
             string text = _suggestion;
             InsertionMode mode = _insertionMode;
-            int pos = _anchor.GetPosition(_view.TextSnapshot);
 
             // Clear visual state first so the buffer-changed handler doesn't
-            // try to redraw stale state.
+            // try to redraw stale state, and close any open VS IntelliSense popup
+            // so it doesn't linger or commit a duplicate symbol after our insertion.
             DismissSuggestion();
+            DismissEditorCompletionPopups();
 
             _suppressBufferEvent = true;
             try
             {
+                ITextSnapshot current = _view.TextSnapshot;
+                if (current != beforeSnapshot)
+                    pos = _view.Caret.Position.BufferPosition.Position;
+
+                // Defensive check against any prefix echo relative to current line text before pos.
+                ITextSnapshotLine lineBeforeEdit = current.GetLineFromPosition(pos);
+                string linePrefix = current.GetText(lineBeforeEdit.Start.Position, pos - lineBeforeEdit.Start.Position);
+                text = StripResidualEcho(text, linePrefix);
+                if (string.IsNullOrEmpty(text))
+                    return false;
+
                 using (var edit = _view.TextBuffer.CreateEdit())
                 {
                     if (mode == InsertionMode.ReplaceToEndOfLine)
                     {
-                        ITextSnapshotLine currentLine = _view.TextSnapshot.GetLineFromPosition(pos);
+                        ITextSnapshotLine currentLine = current.GetLineFromPosition(pos);
                         edit.Replace(pos, currentLine.End.Position - pos, text);
                     }
                     else
@@ -862,6 +906,37 @@ namespace UnacquirableCompletions
                 _suppressBufferEvent = false;
             }
             return true;
+        }
+
+        private void DismissEditorCompletionPopups()
+        {
+            try
+            {
+                if (Package.GetGlobalService(typeof(SComponentModel)) is IComponentModel cm)
+                {
+                    cm.GetService<ICompletionBroker>()?.DismissAllSessions(_view);
+                    cm.GetService<IAsyncCompletionBroker>()?.GetSession(_view)?.Dismiss();
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogException("Accept", ex);
+            }
+        }
+
+        private static string StripResidualEcho(string completion, string lineBeforeCursor)
+        {
+            if (string.IsNullOrEmpty(completion) || string.IsNullOrEmpty(lineBeforeCursor))
+                return completion;
+
+            int checkLen = Math.Min(lineBeforeCursor.Length, 40);
+            for (int n = checkLen; n >= 2; n--)
+            {
+                string tail = lineBeforeCursor.Substring(lineBeforeCursor.Length - n);
+                if (completion.StartsWith(tail, StringComparison.Ordinal))
+                    return completion.Substring(n);
+            }
+            return completion;
         }
 
         // ---------------------- cache helpers ----------------------

@@ -228,6 +228,14 @@
                         <TextBox Style="{StaticResource NumberBox}"
                                  Text="{Binding DebounceMs, UpdateSourceTrigger=LostFocus}"/>
                     </DockPanel>
+
+                    <DockPanel Style="{StaticResource Row}">
+                        <Label Style="{StaticResource RowLabel}" Content="Esc cooldown (ms):"/>
+                        <TextBox Style="{StaticResource NumberBox}"
+                                 Text="{Binding EscCooldownMs, UpdateSourceTrigger=LostFocus}"/>
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource Hint}"
+                               Text="Pauses automatic suggestions briefly only when you press Esc to dismiss. Use Alt+Shift+M to pause/resume anytime."/>
                 </StackPanel>
             </GroupBox>
 
