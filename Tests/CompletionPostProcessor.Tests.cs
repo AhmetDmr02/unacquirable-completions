@@ -91,12 +91,47 @@ namespace UnacquirableCompletions
                 bufferAfterCursor: "",
                 expected:          "foo() ");
 
-            Check("unmatched closing paren truncated",
+            Check("unclosed paren on current line allows closing paren",
                 raw:               "a, b)",
                 lineBeforeCursor:  "foo(",
                 lineAfterCursor:   "",
                 bufferAfterCursor: "",
+                expected:          "a, b)");
+
+            Check("extra closing paren beyond open count is truncated",
+                raw:               "a, b))",
+                lineBeforeCursor:  "foo(",
+                lineAfterCursor:   "",
+                bufferAfterCursor: "",
+                expected:          "a, b)");
+
+            Check("unmatched closing paren truncated when already closed on line",
+                raw:               "a, b) + c",
+                lineBeforeCursor:  "foo(",
+                lineAfterCursor:   ")",
+                bufferAfterCursor: ")",
                 expected:          "a, b");
+
+            Check("unmatched closing paren truncated when closed at start of next line",
+                raw:               "b)",
+                lineBeforeCursor:  "foo(a, ",
+                lineAfterCursor:   "",
+                bufferAfterCursor: "\n);",
+                expected:          "b");
+
+            Check("unclosed signature paren allows ') {' completion",
+                raw:               ") {",
+                lineBeforeCursor:  "    void receive(const std::string data, crow::websocket::connection* conn ",
+                lineAfterCursor:   "",
+                bufferAfterCursor: "\n    return;\n}",
+                expected:          ") {");
+
+            Check("mid-line signature completion strips trailing ') {' overlap",
+                raw:               "crow::websocket::connection* conn) {",
+                lineBeforeCursor:  "    void receive(const std::string data, ",
+                lineAfterCursor:   ") {",
+                bufferAfterCursor: ") {\n    return;\n}",
+                expected:          "crow::websocket::connection* conn");
 
             Check("bracket inside double-quoted string not counted",
                 raw:               "print(\")\") + x",

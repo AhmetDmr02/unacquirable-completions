@@ -15,16 +15,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 
 namespace UnacquirableCompletions
 {
-    internal enum InsertionMode
-    {
-        InsertAtCursor,
-        ReplaceToEndOfLine,
-    }
-
     internal sealed class SuggestionStateChangedEventArgs : EventArgs
     {
         public SnapshotSpan? AffectedSpan { get; }
@@ -71,7 +66,7 @@ namespace UnacquirableCompletions
         // another assignment site, maintain this invariant.
         private ITrackingPoint _anchor;      // tracks the cursor position the suggestion is for
         private ITextSnapshot _suggestionSnapshot; // snapshot at which the suggestion was rendered
-        private InsertionMode _insertionMode;
+        private bool _hidePostCursor;        // hides existing post-cursor text on the anchor line while previewing mid-line ghost text
         private bool _suppressBufferEvent;   // set while applying our own edits
         private string _lastSeenProvider;    // provider|url|model identity, for clearing the cache when it changes
         private int _extraLineCount;         // lines 2..N of the current suggestion (0 for single-line)
@@ -104,7 +99,7 @@ namespace UnacquirableCompletions
         }
 
         public bool HasActiveSuggestion => !string.IsNullOrEmpty(_suggestion);
-        public InsertionMode CurrentInsertionMode => _insertionMode;
+        public bool ShouldHidePostCursor => _hidePostCursor;
 
         public int GetAnchorPosition(ITextSnapshot snapshot)
         {
@@ -578,14 +573,13 @@ namespace UnacquirableCompletions
             _anchor = anchor;
             _suggestionSnapshot = _view.TextSnapshot;
 
-            // Determine whether the cursor is mid-line so accept knows whether to replace
-            // the rest of the line or insert at the cursor.
+            // Determine whether the cursor is mid-line so the hiding tagger can suppress
+            // the post-cursor text while RedrawGhost renders it after the ghost text.
+            // Accepting always inserts at the cursor, preserving existing post-cursor text.
             int anchorPos = anchor.GetPosition(_view.TextSnapshot);
             ITextSnapshotLine anchorLine = _view.TextSnapshot.GetLineFromPosition(anchorPos);
             string textAfterAnchor = _view.TextSnapshot.GetText(anchorPos, anchorLine.End.Position - anchorPos);
-            _insertionMode = HasNonWhitespaceAfterCursor(textAfterAnchor)
-                ? InsertionMode.ReplaceToEndOfLine
-                : InsertionMode.InsertAtCursor;
+            _hidePostCursor = HasNonWhitespaceAfterCursor(textAfterAnchor);
 
             EnsureLayer();
 
@@ -714,20 +708,38 @@ namespace UnacquirableCompletions
                 Canvas.SetTop(marker, markerTop);
                 canvas.Children.Add(marker);
 
+                string hiddenTail = null;
+                if (_hidePostCursor)
+                {
+                    ITextSnapshotLine snapshotLine = _view.TextSnapshot.GetLineFromPosition(pos);
+                    hiddenTail = _view.TextSnapshot.GetText(pos, snapshotLine.End.Position - pos);
+                }
+                Brush tailBrush = _view.FormattedLineSource.DefaultTextProperties.ForegroundBrush ?? brush;
+
                 for (int i = 0; i < lines.Length; i++)
                 {
                     var tb = new TextBlock
                     {
-                        Text = lines[i],
-                        Foreground = brush,
                         FontFamily = typeface.FontFamily,
-                        FontStyle = FontStyles.Italic,
                         FontWeight = typeface.Weight,
                         FontStretch = typeface.Stretch,
                         FontSize = emSize,
                         IsHitTestVisible = false,
                         TextWrapping = TextWrapping.NoWrap,
                     };
+                    tb.Inlines.Add(new Run(lines[i])
+                    {
+                        Foreground = brush,
+                        FontStyle = FontStyles.Italic,
+                    });
+                    if (i == 0 && !string.IsNullOrEmpty(hiddenTail))
+                    {
+                        tb.Inlines.Add(new Run(hiddenTail)
+                        {
+                            Foreground = tailBrush,
+                            FontStyle = typeface.Style,
+                        });
+                    }
                     Canvas.SetLeft(tb, positions[i].Left);
                     Canvas.SetTop(tb, positions[i].Top);
                     canvas.Children.Add(tb);
@@ -766,7 +778,7 @@ namespace UnacquirableCompletions
             _suggestion = null;
             _anchor = null;
             _suggestionSnapshot = null;
-            _insertionMode = InsertionMode.InsertAtCursor;
+            _hidePostCursor = false;
             _extraLineCount = 0;
             _layer?.RemoveAllAdornments();
 
@@ -840,8 +852,8 @@ namespace UnacquirableCompletions
 
         /// <summary>
         /// Inserts the ghosted text into the buffer at the anchor and moves
-        /// the caret to the end of the inserted span. In ReplaceToEndOfLine mode,
-        /// the existing text from the anchor to end-of-line is replaced.
+        /// the caret to the end of the inserted span, preserving any existing
+        /// post-cursor text on the line.
         /// </summary>
         public bool AcceptSuggestion()
         {
@@ -860,7 +872,6 @@ namespace UnacquirableCompletions
             }
 
             string text = _suggestion;
-            InsertionMode mode = _insertionMode;
 
             // Clear visual state first so the buffer-changed handler doesn't
             // try to redraw stale state, and close any open VS IntelliSense popup
@@ -884,15 +895,7 @@ namespace UnacquirableCompletions
 
                 using (var edit = _view.TextBuffer.CreateEdit())
                 {
-                    if (mode == InsertionMode.ReplaceToEndOfLine)
-                    {
-                        ITextSnapshotLine currentLine = current.GetLineFromPosition(pos);
-                        edit.Replace(pos, currentLine.End.Position - pos, text);
-                    }
-                    else
-                    {
-                        edit.Insert(pos, text);
-                    }
+                    edit.Insert(pos, text);
                     edit.Apply();
                 }
                 int newPos = pos + text.Length;

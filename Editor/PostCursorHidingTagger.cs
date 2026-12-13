@@ -23,7 +23,7 @@ namespace UnacquirableCompletions
 
         public IEnumerable<ITagSpan<IntraTextAdornmentTag>> GetTags(NormalizedSnapshotSpanCollection spans)
         {
-            if (!_session.HasActiveSuggestion || _session.CurrentInsertionMode != InsertionMode.ReplaceToEndOfLine)
+            if (!_session.HasActiveSuggestion || !_session.ShouldHidePostCursor)
                 yield break;
 
             ITextSnapshot snapshot = spans.Count > 0 ? spans[0].Snapshot : _view.TextSnapshot;

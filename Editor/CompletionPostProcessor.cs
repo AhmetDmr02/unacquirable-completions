@@ -47,8 +47,11 @@ namespace UnacquirableCompletions
             c = StripSuffixOverlap(c, bufferAfterCursor);
 
             // 5. Truncate before any closing bracket whose depth would go below zero,
-            // skipping characters inside string literals and comments.
-            c = TruncateOnUnbalancedBracket(c);
+            // skipping characters inside string literals and comments. Seed depths with
+            // unclosed opening brackets on the current line (minus matching closers
+            // already present after the cursor) so completions can legitimately close
+            // an open '(' / '[' / '{' from lineBeforeCursor.
+            c = TruncateOnUnbalancedBracket(c, lineBeforeCursor, lineAfterCursor, bufferAfterCursor);
 
             // 6. Strip echoed prefix — the model sometimes repeats the last few characters
             // that are already present in lineBeforeCursor.
@@ -171,12 +174,39 @@ namespace UnacquirableCompletions
 
         // ── filter 5: bracket balance ─────────────────────────────────────────────
 
-        private static string TruncateOnUnbalancedBracket(string completion)
+        private static string TruncateOnUnbalancedBracket(
+            string completion,
+            string lineBeforeCursor,
+            string lineAfterCursor,
+            string bufferAfterCursor)
         {
             if (string.IsNullOrEmpty(completion))
                 return completion;
 
-            int parenDepth = 0, squareDepth = 0, braceDepth = 0;
+            CountUnclosedOpenBrackets(lineBeforeCursor, out int openParen, out int openSquare, out int openBrace);
+            CountUnmatchedCloseBrackets(lineAfterCursor, out int closeParen, out int closeSquare, out int closeBrace);
+
+            // When at end-of-line, also guard against a closing bracket sitting at the
+            // very start of the next line (e.g. split-line call `foo(a, |\n);`).
+            if (IsAllWhitespace(lineAfterCursor) && !string.IsNullOrEmpty(bufferAfterCursor))
+            {
+                int idx = 0;
+                while (idx < bufferAfterCursor.Length && char.IsWhiteSpace(bufferAfterCursor[idx]))
+                    idx++;
+                while (idx < bufferAfterCursor.Length)
+                {
+                    char ch = bufferAfterCursor[idx];
+                    if      (ch == ')') closeParen++;
+                    else if (ch == ']') closeSquare++;
+                    else if (ch == '}') closeBrace++;
+                    else break;
+                    idx++;
+                }
+            }
+
+            int parenDepth  = Math.Max(0, openParen  - closeParen);
+            int squareDepth = Math.Max(0, openSquare - closeSquare);
+            int braceDepth  = Math.Max(0, openBrace  - closeBrace);
             bool inDouble = false, inSingle = false, inLineComment = false, inBlockComment = false;
 
             for (int i = 0; i < completion.Length; i++)
@@ -221,6 +251,105 @@ namespace UnacquirableCompletions
             }
 
             return completion;
+        }
+
+        private static void CountUnclosedOpenBrackets(string text, out int paren, out int square, out int brace)
+        {
+            paren = square = brace = 0;
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            bool inDouble = false, inSingle = false, inLineComment = false, inBlockComment = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                char next = i + 1 < text.Length ? text[i + 1] : '\0';
+
+                if (inLineComment)
+                {
+                    if (ch == '\n') inLineComment = false;
+                    continue;
+                }
+                if (inBlockComment)
+                {
+                    if (ch == '*' && next == '/') { inBlockComment = false; i++; }
+                    continue;
+                }
+                if (inDouble)
+                {
+                    if (ch == '\\') { i++; continue; }
+                    if (ch == '"') inDouble = false;
+                    continue;
+                }
+                if (inSingle)
+                {
+                    if (ch == '\\') { i++; continue; }
+                    if (ch == '\'') inSingle = false;
+                    continue;
+                }
+
+                if (ch == '/' && next == '/') { inLineComment = true; i++; continue; }
+                if (ch == '/' && next == '*') { inBlockComment = true; i++; continue; }
+                if (ch == '"') { inDouble = true; continue; }
+                if (ch == '\'') { inSingle = true; continue; }
+
+                if      (ch == '(') paren++;
+                else if (ch == ')' && paren  > 0) paren--;
+                else if (ch == '[') square++;
+                else if (ch == ']' && square > 0) square--;
+                else if (ch == '{') brace++;
+                else if (ch == '}' && brace  > 0) brace--;
+            }
+        }
+
+        private static void CountUnmatchedCloseBrackets(string text, out int paren, out int square, out int brace)
+        {
+            paren = square = brace = 0;
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            int localParen = 0, localSquare = 0, localBrace = 0;
+            bool inDouble = false, inSingle = false, inLineComment = false, inBlockComment = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                char next = i + 1 < text.Length ? text[i + 1] : '\0';
+
+                if (inLineComment)
+                {
+                    if (ch == '\n') inLineComment = false;
+                    continue;
+                }
+                if (inBlockComment)
+                {
+                    if (ch == '*' && next == '/') { inBlockComment = false; i++; }
+                    continue;
+                }
+                if (inDouble)
+                {
+                    if (ch == '\\') { i++; continue; }
+                    if (ch == '"') inDouble = false;
+                    continue;
+                }
+                if (inSingle)
+                {
+                    if (ch == '\\') { i++; continue; }
+                    if (ch == '\'') inSingle = false;
+                    continue;
+                }
+
+                if (ch == '/' && next == '/') { inLineComment = true; i++; continue; }
+                if (ch == '/' && next == '*') { inBlockComment = true; i++; continue; }
+                if (ch == '"') { inDouble = true; continue; }
+                if (ch == '\'') { inSingle = true; continue; }
+
+                if      (ch == '(') localParen++;
+                else if (ch == ')') { if (localParen  > 0) localParen--;  else paren++;  }
+                else if (ch == '[') localSquare++;
+                else if (ch == ']') { if (localSquare > 0) localSquare--; else square++; }
+                else if (ch == '{') localBrace++;
+                else if (ch == '}') { if (localBrace  > 0) localBrace--;  else brace++;  }
+            }
         }
 
         // ── filter 6: prefix echo ─────────────────────────────────────────────────
